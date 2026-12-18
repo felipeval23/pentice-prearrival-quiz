@@ -192,7 +192,7 @@ Immutability is enforced by SQLite triggers, not only by the API: an `UPDATE` on
 - The guest is told whether a question has one or several correct answers (`type`), as on a normal form.
 - "High risk" is decided by code from the source sentence (money, fee, towing, end of stay, not allowed), never by the LLM.
 - The ordering puts the most important sections last because the brief's weights grow with position.
-- One building per running instance (one `HOUSE_RULES_URL`). The brief asks for a configurable URL, not multi-tenant.
+- One building per running instance (one `HOUSE_RULES_URL`). The brief asks for a configurable URL, not multi-tenant. A guest's attempts are keyed by booking reference only, so to try both buildings use different booking references (or a separate `DATABASE_PATH`); the same reference on both counts as retakes of one guest.
 - English only, as the source documents.
 
 ---
