@@ -4,7 +4,7 @@ import type { FetchedSource } from "../source/fetchSource.js";
 import { PROMPT_VERSION } from "../quiz/prompt.js";
 import type { GenerationResult, QuizQuestion } from "../quiz/types.js";
 import { questionWeight } from "../scoring/score.js";
-import type { Db } from "./database.js";
+import { transaction, type Db } from "./database.js";
 
 export interface StoredQuestion extends QuizQuestion {
   id: string;
@@ -119,7 +119,7 @@ export class Repository {
       `INSERT INTO questions (id, quiz_id, position, prompt, options, correct, type, weight, section_id, section_title, source_quote, risk, fingerprint, origin, judge)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
-    this.db.transaction(() => {
+    transaction(this.db, () => {
       insertQuiz.run(quizId, sourceId, guestId, result.strategy, JSON.stringify(result.generators), PROMPT_VERSION, JSON.stringify(result.rejected), result.judgeError ?? null, now());
       result.questions.forEach((q, position) => {
         insertQ.run(
@@ -127,7 +127,7 @@ export class Repository {
           questionWeight(position), q.sectionId, q.sectionTitle, q.sourceQuote, q.risk, q.fingerprint, q.origin, q.judge,
         );
       });
-    })();
+    });
     return quizId;
   }
 
@@ -218,13 +218,13 @@ export class Repository {
       `INSERT INTO answers (attempt_id, question_id, selected, score, updated_at) VALUES (?, ?, ?, ?, ?)
        ON CONFLICT (attempt_id, question_id) DO UPDATE SET score = excluded.score, updated_at = excluded.updated_at`,
     );
-    this.db.transaction(() => {
+    transaction(this.db, () => {
       for (const s of scored) upsert.run(attemptId, s.questionId, JSON.stringify(s.selected), s.score, now());
       const res = this.db
         .prepare(`UPDATE attempts SET status = 'submitted', submitted_at = ?, points = ?, percent = ?, passed = ?, missed = ? WHERE id = ? AND status = 'in_progress'`)
         .run(now(), result.points, result.percent, result.passed ? 1 : 0, JSON.stringify(result.missed), attemptId);
       if (res.changes !== 1) throw new Error("attempt was not in progress");
-    })();
+    });
   }
 
   /** Questions this guest already answered with full points, across all their submitted attempts. */

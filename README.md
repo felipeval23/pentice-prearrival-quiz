@@ -2,7 +2,7 @@
 
 An agent that reads a building's house rules from a Markdown URL, generates a 5 to 8 question quiz grounded in those rules, runs it for a guest, scores it, stores everything and tells the front desk which rules guests misunderstand.
 
-Node.js 20+, TypeScript, Fastify, SQLite (better-sqlite3), Zod, Vitest. Any OpenAI-compatible LLM (Groq by default, optional second provider such as OpenRouter). No LLM framework: one HTTP call is easier to time out, test and explain.
+Node.js 22.13+, TypeScript, Fastify, SQLite (built into Node as `node:sqlite`), Zod, Vitest. Any OpenAI-compatible LLM (Groq by default, optional second provider such as OpenRouter). No LLM framework: one HTTP call is easier to time out, test and explain.
 
 The two synthetic house-rules files are published from this repo, in [`rules/`](rules/):
 
@@ -14,6 +14,8 @@ Switching buildings is a change of `HOUSE_RULES_URL`, nothing else.
 ---
 
 ## HOW TO RUN
+
+Requires Node.js 22.13 or newer. There are no native modules, so `npm install` needs no compiler on Windows, macOS or Linux. Node 22 prints `ExperimentalWarning: SQLite is an experimental feature` once at startup; it is expected.
 
 ```bash
 npm install
