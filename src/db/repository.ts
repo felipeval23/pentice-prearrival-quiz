@@ -1,0 +1,255 @@
+import { randomUUID } from "node:crypto";
+import type { LlmCallRecord } from "../llm/types.js";
+import type { FetchedSource } from "../source/fetchSource.js";
+import { PROMPT_VERSION } from "../quiz/prompt.js";
+import type { GenerationResult, QuizQuestion } from "../quiz/types.js";
+import { questionWeight } from "../scoring/score.js";
+import type { Db } from "./database.js";
+
+export interface StoredQuestion extends QuizQuestion {
+  id: string;
+  quizId: string;
+  position: number;
+  weight: number;
+}
+
+export interface StoredAttempt {
+  id: string;
+  quizId: string;
+  guestId: string;
+  attemptNumber: number;
+  status: "in_progress" | "submitted";
+  startedAt: string;
+  submittedAt: string | null;
+  points: number | null;
+  percent: number | null;
+  passed: boolean | null;
+  missed: MissedQuestion[] | null;
+}
+
+export interface MissedQuestion {
+  questionId: string;
+  position: number;
+  sectionTitle: string;
+  prompt: string;
+  score: number;
+}
+
+const now = () => new Date().toISOString();
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+function toQuestion(r: any): StoredQuestion {
+  return {
+    id: r.id,
+    quizId: r.quiz_id,
+    position: r.position,
+    prompt: r.prompt,
+    options: JSON.parse(r.options),
+    correct: JSON.parse(r.correct),
+    type: r.type,
+    weight: r.weight,
+    sectionId: r.section_id,
+    sectionTitle: r.section_title,
+    sourceQuote: r.source_quote,
+    risk: r.risk,
+    fingerprint: r.fingerprint,
+    origin: r.origin,
+  };
+}
+
+function toAttempt(r: any): StoredAttempt {
+  return {
+    id: r.id,
+    quizId: r.quiz_id,
+    guestId: r.guest_id,
+    attemptNumber: r.attempt_number,
+    status: r.status,
+    startedAt: r.started_at,
+    submittedAt: r.submitted_at,
+    points: r.points,
+    percent: r.percent,
+    passed: r.passed === null ? null : r.passed === 1,
+    missed: r.missed ? JSON.parse(r.missed) : null,
+  };
+}
+
+export class Repository {
+  constructor(readonly db: Db) {}
+
+  upsertSource(src: FetchedSource, building: string): number {
+    this.db
+      .prepare(
+        `INSERT INTO sources (url, content_hash, content, building, fetched_at) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (url, content_hash) DO NOTHING`,
+      )
+      .run(src.url, src.contentHash, src.content, building, src.fetchedAt);
+    const row = this.db.prepare(`SELECT id FROM sources WHERE url = ? AND content_hash = ?`).get(src.url, src.contentHash) as { id: number };
+    return row.id;
+  }
+
+  getSourceForQuiz(quizId: string): { id: number; url: string; content: string; building: string } {
+    return this.db
+      .prepare(`SELECT s.id, s.url, s.content, s.building FROM sources s JOIN quizzes q ON q.source_id = s.id WHERE q.id = ?`)
+      .get(quizId) as { id: number; url: string; content: string; building: string };
+  }
+
+  /** Stores a generated quiz and its questions atomically. Weights are computed and frozen here. */
+  saveQuiz(sourceId: number, result: GenerationResult, guestId: string | null): string {
+    const quizId = randomUUID();
+    const insertQuiz = this.db.prepare(
+      `INSERT INTO quizzes (id, source_id, guest_id, strategy, generators, prompt_version, rejected, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    const insertQ = this.db.prepare(
+      `INSERT INTO questions (id, quiz_id, position, prompt, options, correct, type, weight, section_id, section_title, source_quote, risk, fingerprint, origin)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    this.db.transaction(() => {
+      insertQuiz.run(quizId, sourceId, guestId, result.strategy, JSON.stringify(result.generators), PROMPT_VERSION, JSON.stringify(result.rejected), now());
+      result.questions.forEach((q, position) => {
+        insertQ.run(
+          randomUUID(), quizId, position, q.prompt, JSON.stringify(q.options), JSON.stringify(q.correct), q.type,
+          questionWeight(position), q.sectionId, q.sectionTitle, q.sourceQuote, q.risk, q.fingerprint, q.origin,
+        );
+      });
+    })();
+    return quizId;
+  }
+
+  /** Latest shared quiz built from this exact version of the house rules. */
+  activeSharedQuiz(sourceId: number): string | null {
+    const row = this.db
+      .prepare(`SELECT id FROM quizzes WHERE source_id = ? AND guest_id IS NULL ORDER BY created_at DESC LIMIT 1`)
+      .get(sourceId) as { id: string } | undefined;
+    return row?.id ?? null;
+  }
+
+  getQuiz(quizId: string) {
+    const row = this.db.prepare(`SELECT * FROM quizzes WHERE id = ?`).get(quizId) as any;
+    if (!row) return null;
+    return {
+      id: row.id as string,
+      sourceId: row.source_id as number,
+      guestId: row.guest_id as string | null,
+      strategy: row.strategy as string,
+      generators: JSON.parse(row.generators) as string[],
+      promptVersion: row.prompt_version as string,
+      rejected: JSON.parse(row.rejected) as unknown[],
+      createdAt: row.created_at as string,
+    };
+  }
+
+  questions(quizId: string): StoredQuestion[] {
+    return (this.db.prepare(`SELECT * FROM questions WHERE quiz_id = ? ORDER BY position`).all(quizId) as any[]).map(toQuestion);
+  }
+
+  getAttempt(id: string): StoredAttempt | null {
+    const row = this.db.prepare(`SELECT * FROM attempts WHERE id = ?`).get(id);
+    return row ? toAttempt(row) : null;
+  }
+
+  openAttemptForGuest(guestId: string): StoredAttempt | null {
+    const row = this.db.prepare(`SELECT * FROM attempts WHERE guest_id = ? AND status = 'in_progress'`).get(guestId);
+    return row ? toAttempt(row) : null;
+  }
+
+  attemptsForGuest(guestId: string): StoredAttempt[] {
+    return (this.db.prepare(`SELECT * FROM attempts WHERE guest_id = ? ORDER BY attempt_number`).all(guestId) as any[]).map(toAttempt);
+  }
+
+  listAttempts(limit: number): StoredAttempt[] {
+    return (this.db.prepare(`SELECT * FROM attempts ORDER BY started_at DESC LIMIT ?`).all(limit) as any[]).map(toAttempt);
+  }
+
+  createAttempt(quizId: string, guestId: string): StoredAttempt {
+    const id = randomUUID();
+    const next = (this.db.prepare(`SELECT COALESCE(MAX(attempt_number), 0) + 1 AS n FROM attempts WHERE guest_id = ?`).get(guestId) as { n: number }).n;
+    this.db
+      .prepare(`INSERT INTO attempts (id, quiz_id, guest_id, attempt_number, status, started_at) VALUES (?, ?, ?, ?, 'in_progress', ?)`)
+      .run(id, quizId, guestId, next, now());
+    return this.getAttempt(id)!;
+  }
+
+  answers(attemptId: string): Map<string, { selected: number[]; score: number | null }> {
+    const rows = this.db.prepare(`SELECT question_id, selected, score FROM answers WHERE attempt_id = ?`).all(attemptId) as any[];
+    return new Map(rows.map((r) => [r.question_id, { selected: JSON.parse(r.selected), score: r.score }]));
+  }
+
+  saveAnswer(attemptId: string, questionId: string, selected: number[]): void {
+    this.db
+      .prepare(
+        `INSERT INTO answers (attempt_id, question_id, selected, updated_at) VALUES (?, ?, ?, ?)
+         ON CONFLICT (attempt_id, question_id) DO UPDATE SET selected = excluded.selected, updated_at = excluded.updated_at`,
+      )
+      .run(attemptId, questionId, JSON.stringify(selected), now());
+  }
+
+  /** Writes every question score and closes the attempt in one transaction. */
+  submit(attemptId: string, scored: { questionId: string; selected: number[]; score: number }[], result: { points: number; percent: number; passed: boolean; missed: MissedQuestion[] }): void {
+    const upsert = this.db.prepare(
+      `INSERT INTO answers (attempt_id, question_id, selected, score, updated_at) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT (attempt_id, question_id) DO UPDATE SET score = excluded.score, updated_at = excluded.updated_at`,
+    );
+    this.db.transaction(() => {
+      for (const s of scored) upsert.run(attemptId, s.questionId, JSON.stringify(s.selected), s.score, now());
+      const res = this.db
+        .prepare(`UPDATE attempts SET status = 'submitted', submitted_at = ?, points = ?, percent = ?, passed = ?, missed = ? WHERE id = ? AND status = 'in_progress'`)
+        .run(now(), result.points, result.percent, result.passed ? 1 : 0, JSON.stringify(result.missed), attemptId);
+      if (res.changes !== 1) throw new Error("attempt was not in progress");
+    })();
+  }
+
+  /** Questions this guest already answered with full points, across all their submitted attempts. */
+  correctlyAnswered(guestId: string): { fingerprint: string; sourceQuote: string; prompt: string }[] {
+    return this.db
+      .prepare(
+        `SELECT q.fingerprint AS fingerprint, q.source_quote AS sourceQuote, q.prompt AS prompt
+         FROM answers a JOIN attempts t ON t.id = a.attempt_id JOIN questions q ON q.id = a.question_id
+         WHERE t.guest_id = ? AND t.status = 'submitted' AND a.score = 4`,
+      )
+      .all(guestId) as { fingerprint: string; sourceQuote: string; prompt: string }[];
+  }
+
+  /** Most missed questions of one quiz (a shared quiz has the same questions for every guest). */
+  mostMissedQuestions(quizId: string) {
+    return this.db
+      .prepare(
+        `SELECT q.id AS questionId, q.position, q.prompt, q.section_title AS section, q.risk,
+                COUNT(*) AS answered,
+                SUM(CASE WHEN a.score < 4 THEN 1 ELSE 0 END) AS missed,
+                ROUND(AVG(a.score), 3) AS avgScore
+         FROM answers a JOIN attempts t ON t.id = a.attempt_id AND t.status = 'submitted'
+         JOIN questions q ON q.id = a.question_id
+         WHERE q.quiz_id = ?
+         GROUP BY q.id
+         ORDER BY (1.0 * SUM(CASE WHEN a.score < 4 THEN 1 ELSE 0 END) / COUNT(*)) DESC, q.position`,
+      )
+      .all(quizId);
+  }
+
+  /** Miss rate per rules section for one building URL, across every quiz version and retake. */
+  sectionMissRates(url: string): { sectionId: string; section: string; answered: number; missed: number; missRate: number }[] {
+    return this.db
+      .prepare(
+        `SELECT q.section_id AS sectionId, q.section_title AS section, COUNT(*) AS answered,
+                SUM(CASE WHEN a.score < 4 THEN 1 ELSE 0 END) AS missed,
+                ROUND(1.0 * SUM(CASE WHEN a.score < 4 THEN 1 ELSE 0 END) / COUNT(*), 3) AS missRate
+         FROM answers a JOIN attempts t ON t.id = a.attempt_id AND t.status = 'submitted'
+         JOIN questions q ON q.id = a.question_id
+         JOIN quizzes z ON z.id = q.quiz_id JOIN sources s ON s.id = z.source_id
+         WHERE s.url = ?
+         GROUP BY q.section_id
+         ORDER BY missRate DESC, answered DESC`,
+      )
+      .all(url) as any[];
+  }
+
+  logLlmCall(r: LlmCallRecord): void {
+    this.db
+      .prepare(`INSERT INTO llm_calls (provider, purpose, latency_ms, ok, error, prompt_chars, response_chars, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(r.provider, r.purpose, r.latencyMs, r.ok ? 1 : 0, r.error ?? null, r.promptChars, r.responseChars, now());
+  }
+
+  recentLlmCalls(limit: number) {
+    return this.db.prepare(`SELECT * FROM llm_calls ORDER BY id DESC LIMIT ?`).all(limit);
+  }
+}
