@@ -1,4 +1,4 @@
-import type { ChatMessage, LlmCallLogger, LlmProvider } from "./types.js";
+import type { ChatMessage, CompleteOptions, LlmCallLogger, LlmProvider } from "./types.js";
 
 export class LlmTimeoutError extends Error {}
 
@@ -9,7 +9,7 @@ export class LlmTimeoutError extends Error {}
 export async function callWithTimeout(
   provider: LlmProvider,
   messages: ChatMessage[],
-  opts: { timeoutMs: number; purpose: string; log?: LlmCallLogger },
+  opts: { timeoutMs: number; purpose: string; log?: LlmCallLogger; complete?: CompleteOptions },
 ): Promise<string> {
   const started = Date.now();
   const controller = new AbortController();
@@ -17,7 +17,7 @@ export async function callWithTimeout(
   const promptChars = messages.reduce((n, m) => n + m.content.length, 0);
   try {
     const out = await Promise.race([
-      provider.complete(messages, controller.signal),
+      provider.complete(messages, controller.signal, opts.complete),
       new Promise<never>((_, reject) =>
         controller.signal.addEventListener("abort", () => reject(controller.signal.reason), { once: true }),
       ),

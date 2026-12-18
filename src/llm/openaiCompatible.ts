@@ -1,4 +1,4 @@
-import type { ChatMessage, LlmProvider } from "./types.js";
+import type { ChatMessage, CompleteOptions, LlmProvider, ResponseFormat } from "./types.js";
 
 /**
  * Talks to any OpenAI-compatible /chat/completions endpoint (Groq, OpenRouter, a local Ollama, ...).
@@ -8,13 +8,22 @@ export class OpenAiCompatibleProvider implements LlmProvider {
   readonly name: string;
 
   constructor(
-    private readonly cfg: { baseUrl: string; model: string; apiKey: string; label?: string },
+    private readonly cfg: { baseUrl: string; model: string; apiKey: string; responseFormat?: ResponseFormat; reasoningEffort?: "low" | "medium" | "high"; maxTokens?: number; label?: string },
     private readonly fetchImpl: typeof fetch = fetch,
   ) {
     this.name = `${cfg.label ?? new URL(cfg.baseUrl).host}:${cfg.model}`;
   }
 
-  async complete(messages: ChatMessage[], signal: AbortSignal): Promise<string> {
+  private responseFormat(opts?: CompleteOptions): Record<string, unknown> | undefined {
+    const mode = this.cfg.responseFormat ?? "json_schema";
+    if (mode === "json_schema" && opts?.jsonSchema) {
+      return { type: "json_schema", json_schema: { name: opts.jsonSchema.name, strict: true, schema: opts.jsonSchema.schema } };
+    }
+    if (mode === "json_object" || mode === "json_schema") return { type: "json_object" };
+    return undefined;
+  }
+
+  async complete(messages: ChatMessage[], signal: AbortSignal, opts?: CompleteOptions): Promise<string> {
     const res = await this.fetchImpl(`${this.cfg.baseUrl.replace(/\/$/, "")}/chat/completions`, {
       method: "POST",
       signal,
@@ -26,7 +35,10 @@ export class OpenAiCompatibleProvider implements LlmProvider {
         model: this.cfg.model,
         messages,
         temperature: 0.4,
-        response_format: { type: "json_object" },
+        response_format: this.responseFormat(opts),
+        max_completion_tokens: this.cfg.maxTokens ?? 8000,
+        // Reasoning models (gpt-oss) can spend the whole budget thinking and return no JSON; only sent when configured.
+        ...(this.cfg.reasoningEffort ? { reasoning_effort: this.cfg.reasoningEffort } : {}),
       }),
     });
     if (!res.ok) {

@@ -16,15 +16,20 @@ const EnvSchema = z.object({
 
   /** Primary LLM: any OpenAI-compatible chat completions endpoint (Groq by default). */
   LLM_BASE_URL: z.url().default("https://api.groq.com/openai/v1"),
-  LLM_MODEL: z.string().default("llama-3.3-70b-versatile"),
+  LLM_MODEL: z.string().default("openai/gpt-oss-120b"),
   LLM_API_KEY: z.string().optional(),
+  /** json_schema (strict structured output) where the provider supports it, else json_object or none. */
+  LLM_RESPONSE_FORMAT: z.enum(["json_schema", "json_object", "none"]).default("json_schema"),
+  /** Only for reasoning models (gpt-oss). Empty = parameter not sent. */
+  LLM_REASONING_EFFORT: z.preprocess((v) => (v === "" ? undefined : v), z.enum(["low", "medium", "high"]).optional()),
 
   /** Optional second provider tried when the primary fails or times out (OpenRouter, for example). */
   LLM_FALLBACK_BASE_URL: z.url().optional(),
   LLM_FALLBACK_MODEL: z.string().optional(),
   LLM_FALLBACK_API_KEY: z.string().optional(),
+  LLM_FALLBACK_RESPONSE_FORMAT: z.enum(["json_schema", "json_object", "none"]).default("json_object"),
 
-  LLM_TIMEOUT_MS: z.coerce.number().int().positive().default(20_000),
+  LLM_TIMEOUT_MS: z.coerce.number().int().positive().default(30_000),
 
   QUIZ_DEFAULT_STRATEGY: z.enum(["by-section", "by-risk", "by-past-mistakes"]).default("by-section"),
   QUIZ_QUESTION_COUNT: z.coerce.number().int().min(5).max(8).default(6),
