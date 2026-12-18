@@ -1,0 +1,134 @@
+import { describe, expect, it } from "vitest";
+import { parseRules } from "../src/source/markdown.js";
+import { deterministicQuestions, extractFacts } from "../src/quiz/deterministic.js";
+import { generateQuiz } from "../src/quiz/generator.js";
+import { targetSections } from "../src/quiz/strategies.js";
+import { validateCandidate } from "../src/quiz/validate.js";
+import { FakeProvider, HARBOR, harborLlmOutput, PINE } from "./helpers.js";
+
+const harbor = parseRules(HARBOR);
+const pine = parseRules(PINE);
+
+describe("deterministic fallback generator", () => {
+  it.each([["Harbor Lofts", HARBOR], ["Pine Court", PINE]])("builds 8 grounded questions for %s", (_name, md) => {
+    const rules = parseRules(md);
+    const qs = deterministicQuestions({ markdown: md, rules, targets: targetSections(rules, "by-section", 8), count: 8 });
+    expect(qs.length).toBe(8);
+    for (const q of qs) {
+      // Every generated question passes the same validation used for LLM output.
+      const v = validateCandidate({ question: q.prompt, options: q.options, correct_indices: q.correct, source_quote: q.sourceQuote }, rules);
+      expect(v.ok, `${q.prompt} -> ${!v.ok && v.reason}`).toBe(true);
+      expect(new Set(q.options).size).toBe(4);
+    }
+  });
+
+  it("never mixes units in distractors", () => {
+    const qs = deterministicQuestions({ markdown: PINE, rules: pine, targets: targetSections(pine, "by-section", 8), count: 8 });
+    for (const q of qs) {
+      const units = new Set(q.options.map((o) => (/\$/.test(o) ? `money${o.replace(/\$[\d.]+/, "")}` : /:\d\d/.test(o) ? "time" : o.replace(/[\d.\s]+/g, "").replace(/s$/, ""))));
+      expect(units.size, q.options.join(" | ")).toBe(1);
+    }
+  });
+
+  it("spreads questions over different sections before repeating one", () => {
+    const qs = deterministicQuestions({ markdown: PINE, rules: pine, targets: targetSections(pine, "by-section", 6), count: 6 });
+    expect(new Set(qs.map((q) => q.sectionId)).size).toBe(6);
+  });
+
+  it("is deterministic", () => {
+    const args = { markdown: PINE, rules: pine, targets: targetSections(pine, "by-risk", 6), count: 6 };
+    expect(deterministicQuestions(args)).toEqual(deterministicQuestions(args));
+  });
+
+  it("finds the highlighted facts of each building", () => {
+    expect(extractFacts(PINE, pine).map((f) => f.value)).toContain("$60");
+    expect(extractFacts(HARBOR, harbor).map((f) => f.value)).toContain("4:00 PM");
+  });
+});
+
+describe("strategies", () => {
+  it("by-risk puts the riskiest section last (heaviest weight)", () => {
+    const t = targetSections(harbor, "by-risk", 5);
+    expect(t).toHaveLength(5);
+    expect(["parking", "deposits-and-damages", "smoking-and-pets", "check-in-and-check-out"]).toContain(t[t.length - 1]!.id);
+  });
+  it("by-past-mistakes follows miss rates", () => {
+    const t = targetSections(pine, "by-past-mistakes", 5, { pool: 0.9, cars: 0.5 });
+    expect(t.at(-1)!.id).toBe("pool");
+    expect(t.at(-2)!.id).toBe("cars");
+  });
+  it("by-section spreads over the document", () => {
+    const ids = targetSections(pine, "by-section", 6).map((s) => s.id);
+    expect(new Set(ids).size).toBe(6);
+  });
+});
+
+describe("generateQuiz (the agent)", () => {
+  const base = { markdown: HARBOR, rules: harbor, strategy: "by-section" as const, count: 6, timeoutMs: 200 };
+
+  it("uses LLM questions, drops the hallucinated one and records why", async () => {
+    const llm = new FakeProvider("fake:good", [harborLlmOutput()]);
+    const r = await generateQuiz({ ...base, providers: [llm] });
+    expect(r.questions).toHaveLength(6);
+    expect(r.questions.every((q) => q.origin === "llm")).toBe(true);
+    expect(r.questions.some((q) => q.prompt.includes("pool"))).toBe(false);
+    expect(r.rejected.some((x) => x.reason.includes("not found"))).toBe(true);
+    expect(r.generators).toEqual(["fake:good"]);
+    expect(r.questions.some((q) => q.type === "multiple")).toBe(true);
+  });
+
+  it("falls back to the next provider when the first times out", async () => {
+    const slow = new FakeProvider("fake:slow", ["hang"]);
+    const good = new FakeProvider("fake:good", [harborLlmOutput()]);
+    const r = await generateQuiz({ ...base, providers: [slow, good] });
+    expect(r.generators).toEqual(["fake:good"]);
+    expect(r.rejected[0]!.reason).toMatch(/fake:slow failed: timed out/);
+  });
+
+  it.each([
+    ["malformed JSON", "{ questions: [oops"],
+    ["wrong envelope", JSON.stringify({ items: [] })],
+    ["prose", "Sure! Here are your questions: ..."],
+    ["provider error", new Error("HTTP 429 rate limited")],
+  ])("never crashes on %s: deterministic fallback fills the quiz", async (_label, output) => {
+    const r = await generateQuiz({ ...base, providers: [new FakeProvider("fake:bad", [output])] });
+    expect(r.questions).toHaveLength(6);
+    expect(r.generators).toEqual(["deterministic"]);
+  });
+
+  it("works with no LLM configured at all", async () => {
+    const r = await generateQuiz({ ...base, markdown: PINE, rules: pine, providers: [] });
+    expect(r.questions.length).toBe(6);
+  });
+
+  it("tolerates code fences around the JSON", async () => {
+    const r = await generateQuiz({ ...base, providers: [new FakeProvider("fake:fenced", ["```json\n" + harborLlmOutput() + "\n```"])] });
+    expect(r.generators).toEqual(["fake:fenced"]);
+  });
+
+  it("mixes sources when the LLM returns too few valid questions", async () => {
+    const partial = JSON.parse(harborLlmOutput());
+    partial.questions = partial.questions.slice(0, 2);
+    const r = await generateQuiz({ ...base, providers: [new FakeProvider("fake:short", [JSON.stringify(partial)])] });
+    expect(r.questions).toHaveLength(6);
+    expect(r.generators).toEqual(["fake:short", "deterministic"]);
+  });
+
+  it("never repeats a question the guest already answered correctly", async () => {
+    const first = await generateQuiz({ ...base, providers: [] });
+    const known = first.questions.slice(0, 3);
+    const second = await generateQuiz({
+      ...base,
+      providers: [],
+      exclude: { fingerprints: new Set(known.map((q) => q.fingerprint)), quotes: new Set(), prompts: [] },
+    });
+    const fps = new Set(second.questions.map((q) => q.fingerprint));
+    for (const q of known) expect(fps.has(q.fingerprint)).toBe(false);
+  });
+
+  it("tells the LLM what to avoid", async () => {
+    const llm = new FakeProvider("fake", [harborLlmOutput()]);
+    await generateQuiz({ ...base, providers: [llm], exclude: { fingerprints: new Set(), quotes: new Set(), prompts: ["What time does check-in open?"] } });
+    expect(llm.calls[0]![1]!.content).toContain("Do NOT ask again");
+  });
+});

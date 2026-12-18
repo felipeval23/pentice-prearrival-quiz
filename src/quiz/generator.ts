@@ -1,0 +1,123 @@
+import { callWithTimeout } from "../llm/withTimeout.js";
+import type { LlmCallLogger, LlmProvider } from "../llm/types.js";
+import { normalize, type ParsedRules } from "../source/markdown.js";
+import { deterministicQuestions } from "./deterministic.js";
+import { extractJson, LlmEnvelopeSchema } from "./llmSchema.js";
+import { buildGenerationPrompt } from "./prompt.js";
+import { targetSections, type SectionMissRates } from "./strategies.js";
+import type { GenerationResult, QuizQuestion, RejectedCandidate, Strategy } from "./types.js";
+import { validateCandidate } from "./validate.js";
+
+export const MIN_QUESTIONS = 5;
+export const MAX_QUESTIONS = 8;
+
+export interface GenerateArgs {
+  markdown: string;
+  rules: ParsedRules;
+  strategy: Strategy;
+  count: number;
+  providers: LlmProvider[];
+  timeoutMs: number;
+  missRates?: SectionMissRates;
+  /** Questions the guest already answered correctly: never ask them again. */
+  exclude?: { fingerprints: Set<string>; quotes: Set<string>; prompts: string[] };
+  log?: LlmCallLogger;
+}
+
+/**
+ * The quiz agent:
+ *   1. a strategy picks target sections (deterministic),
+ *   2. each LLM provider in the chain is asked for candidates, with a hard timeout,
+ *   3. every candidate is validated and grounded on its own (bad ones are dropped, not fatal),
+ *   4. if the LLMs leave the quiz short, the deterministic generator fills the gap.
+ * The function never throws because of the LLM; it only throws if the document itself
+ * cannot produce MIN_QUESTIONS questions at all.
+ */
+export async function generateQuiz(args: GenerateArgs): Promise<GenerationResult> {
+  const count = Math.min(MAX_QUESTIONS, Math.max(MIN_QUESTIONS, args.count));
+  const targets = targetSections(args.rules, args.strategy, count, args.missRates);
+  const exclude = args.exclude ?? { fingerprints: new Set<string>(), quotes: new Set<string>(), prompts: [] };
+
+  const accepted: QuizQuestion[] = [];
+  const rejected: RejectedCandidate[] = [];
+  const generators: string[] = [];
+  const seen = new Set<string>();
+
+  const accept = (q: QuizQuestion): boolean => {
+    if (seen.has(q.fingerprint) || exclude.fingerprints.has(q.fingerprint)) return false;
+    if (exclude.quotes.has(normalize(q.sourceQuote))) return false;
+    seen.add(q.fingerprint);
+    accepted.push(q);
+    return true;
+  };
+
+  for (const provider of args.providers) {
+    if (accepted.length >= count) break;
+    let raw: string;
+    try {
+      raw = await callWithTimeout(
+        provider,
+        buildGenerationPrompt({
+          rules: args.rules,
+          markdown: args.markdown,
+          targets,
+          candidates: count + 3, // ask for spares: some will fail validation
+          avoid: exclude.prompts,
+        }),
+        { timeoutMs: args.timeoutMs, purpose: "generate-quiz", log: args.log },
+      );
+    } catch (err) {
+      rejected.push({ reason: `provider ${provider.name} failed: ${(err as Error).message}` });
+      continue;
+    }
+
+    let candidates: unknown[];
+    try {
+      candidates = LlmEnvelopeSchema.parse(extractJson(raw)).questions;
+    } catch (err) {
+      rejected.push({ reason: `provider ${provider.name} returned unparseable output: ${(err as Error).message.slice(0, 120)}` });
+      continue;
+    }
+
+    let used = false;
+    for (const candidate of candidates) {
+      if (accepted.length >= count) break;
+      const outcome = validateCandidate(candidate, args.rules);
+      if (!outcome.ok) {
+        rejected.push({ reason: outcome.reason, prompt: outcome.prompt });
+        continue;
+      }
+      if (accept(outcome.question)) used = true;
+      else rejected.push({ reason: "duplicate or already answered correctly", prompt: outcome.question.prompt });
+    }
+    if (used) generators.push(provider.name);
+  }
+
+  if (accepted.length < count) {
+    const fill = deterministicQuestions({
+      markdown: args.markdown,
+      rules: args.rules,
+      targets,
+      count: count - accepted.length + 5,
+      excludeFingerprints: new Set([...exclude.fingerprints, ...seen]),
+      excludeQuotes: new Set([...exclude.quotes, ...accepted.map((q) => normalize(q.sourceQuote))]),
+    });
+    let used = false;
+    for (const q of fill) {
+      if (accepted.length >= count) break;
+      if (accept(q)) used = true;
+    }
+    if (used) generators.push("deterministic");
+  }
+
+  if (accepted.length < MIN_QUESTIONS) {
+    throw new Error(`Could only build ${accepted.length} valid questions from this document (minimum ${MIN_QUESTIONS}).`);
+  }
+
+  // Final order follows the strategy: target sections ordered least to most important,
+  // so the heaviest weights land on the most important rules.
+  const rank = new Map(targets.map((t, i) => [t.id, i]));
+  const ordered = [...accepted].sort((a, b) => (rank.get(a.sectionId) ?? -1) - (rank.get(b.sectionId) ?? -1));
+
+  return { questions: ordered, generators, rejected, strategy: args.strategy };
+}
