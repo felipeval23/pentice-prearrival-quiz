@@ -138,6 +138,18 @@ export class Repository {
     };
   }
 
+  listQuizzes(limit: number) {
+    return this.db
+      .prepare(
+        `SELECT z.id AS quizId, s.building, z.guest_id AS personalizedFor, z.strategy, z.generators, z.created_at AS createdAt,
+                (SELECT COUNT(*) FROM questions q WHERE q.quiz_id = z.id) AS questions,
+                (SELECT COUNT(*) FROM attempts a WHERE a.quiz_id = z.id) AS attempts
+         FROM quizzes z JOIN sources s ON s.id = z.source_id ORDER BY z.created_at DESC LIMIT ?`,
+      )
+      .all(limit)
+      .map((r: any) => ({ ...r, generators: JSON.parse(r.generators) }));
+  }
+
   questions(quizId: string): StoredQuestion[] {
     return (this.db.prepare(`SELECT * FROM questions WHERE quiz_id = ? ORDER BY position`).all(quizId) as any[]).map(toQuestion);
   }

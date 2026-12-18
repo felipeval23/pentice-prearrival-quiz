@@ -62,15 +62,15 @@ export class QuizService {
   }
 
   /**
-   * Starts the quiz for a guest, or resumes the open attempt (reloads, double clicks, two tabs).
-   * Guests that already submitted must use retake.
+   * "Start or resume": starts the quiz for a new guest, resumes the open attempt (reload, double click,
+   * second tab, another device), or returns the latest submitted attempt with its result.
+   * It never creates a second attempt on its own: a retake is always an explicit action.
    */
   async startAttempt(guestId: string): Promise<{ created: boolean; view: AttemptView }> {
     const open = this.repo.openAttemptForGuest(guestId);
     if (open) return { created: false, view: this.view(open) };
-    if (this.repo.attemptsForGuest(guestId).length > 0) {
-      throw conflict("already_submitted", "This guest already submitted the quiz. Use POST /attempts/:id/retake.");
-    }
+    const latest = this.repo.attemptsForGuest(guestId).at(-1);
+    if (latest) return { created: false, view: this.view(latest) };
     const { sourceId } = await this.loadSource();
     let quizId = this.repo.activeSharedQuiz(sourceId);
     if (!quizId) quizId = (await this.createSharedQuiz()).quizId;
@@ -191,7 +191,7 @@ export class QuizService {
   frontDeskAttempts(guestId?: string) {
     const rows = guestId ? this.repo.attemptsForGuest(guestId).reverse() : this.repo.listAttempts(200);
     return rows.map((a) => ({
-      attemptId: a.id, guestId: a.guestId, attemptNumber: a.attemptNumber, status: a.status,
+      attemptId: a.id, quizId: a.quizId, guestId: a.guestId, attemptNumber: a.attemptNumber, status: a.status,
       percent: a.percent, passed: a.passed, submittedAt: a.submittedAt,
       missedSections: [...new Set((a.missed ?? []).map((m) => m.sectionTitle))],
     }));
@@ -208,6 +208,10 @@ export class QuizService {
       bySection: sections,
       byQuestionInCurrentSharedQuiz: shared ? this.repo.mostMissedQuestions(shared.id) : [],
     };
+  }
+
+  listQuizzes() {
+    return this.repo.listQuizzes(50);
   }
 
   llmCalls() {

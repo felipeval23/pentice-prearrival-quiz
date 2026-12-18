@@ -18,7 +18,7 @@ Switching buildings is a change of `HOUSE_RULES_URL`, nothing else.
 ```bash
 npm install
 cp .env.example .env        # set HOUSE_RULES_URL, OPS_API_KEY and (optionally) LLM_API_KEY
-npm test                    # 81 tests, no network, no API key needed
+npm test                    # 82 tests, no network, no API key needed
 npm run dev                 # http://localhost:3000
 ```
 
@@ -33,6 +33,15 @@ Generate and print one quiz from the terminal, with its audit trail:
 ```bash
 npm run generate -- by-risk
 ```
+
+### Web UI
+
+Open `http://localhost:3000`:
+
+- **Guest** tab: enter a booking reference (e.g. `BK-1001`), answer (each click is saved, so reloading or switching device resumes), submit, see the score with the correct answers and the rule each one comes from, retake if failed.
+- **Front desk** tab (asks for `OPS_API_KEY`): generate a quiz with a strategy, guest results with the rules to go over at check-in, most missed rules, and a per-quiz audit (answers, weights, risk, rejected LLM questions and why, LLM tokens and latency).
+
+One static file (`public/index.html`), plain JavaScript, no build step, same API as below. Text coming from the API (and so from the LLM) is always inserted as text, never as HTML.
 
 ### The flow as HTTP calls
 
@@ -62,7 +71,7 @@ curl -s $B/ops/llm-calls                -H "x-ops-key: $K"
 
 | Method | Path | Who | What |
 |---|---|---|---|
-| POST | `/attempts` | guest | Start the quiz, or resume the open attempt (201 new, 200 resumed, 409 already submitted) |
+| POST | `/attempts` | guest | Start or resume: 201 new attempt; 200 with the open attempt, or with the latest submitted one and its result |
 | GET | `/attempts/:id` | guest | Current state with saved answers. Correct answers only after submit |
 | PUT | `/attempts/:id/answers/:questionId` | guest | Save or change one answer while the attempt is open |
 | POST | `/attempts/:id/submit` | guest | Score and freeze. Idempotent |
@@ -140,7 +149,7 @@ Immutability is enforced by SQLite triggers, not only by the API: an `UPDATE` on
 
 **What is an attempt:** one guest, one frozen quiz, one set of answers, one final score. A retake is a new attempt with `attempt_number + 1`.
 
-**What happens on reload:** answers are saved one by one as the guest goes (`PUT`), so a reload (`GET /attempts/:id` or `POST /attempts` again) returns the same questions in the same order with the saved selections. A partial unique index allows only one open attempt per guest, so two tabs or a double click cannot create two attempts. Submit is idempotent and runs in one transaction.
+**What happens on reload:** answers are saved one by one as the guest goes (`PUT`), so a reload (`GET /attempts/:id` or `POST /attempts` again, also from another device) returns the same questions in the same order with the saved selections; after submit it returns the result. A partial unique index allows only one open attempt per guest, so two tabs or a double click cannot create two attempts. Submit is idempotent and runs in one transaction.
 
 **If the house rules change:** a new content hash creates a new source row and the next guest gets a new quiz. Old attempts keep pointing at the text they were answered against.
 
@@ -178,7 +187,7 @@ Chosen on purpose, in this order of what to build next:
 3. **Multi-building.** One URL per instance. Next step: a `buildings` table mapping building id to URL.
 4. **LLM observability platform.** Every call is logged in `llm_calls`, linked to the quiz it generated, with provider, latency, tokens, success and error; every rejected candidate is stored with its reason and claimed quote; `GET /ops/quizzes/:id` shows both. There is no Langfuse/tracing UI, no prompt/response bodies stored, and no alerting. Measured on Groq's free tier: one quiz ≈ 3.1k tokens and ≈ 4.5 s, so the 8k tokens/minute limit allows about 2 quizzes a minute; quizzes are generated once per rules version, not per guest, which is why that is enough.
 5. **Second LLM check.** Grounding is a verbatim quote, a fact check on correct options and a fact check on wrong options. It catches invented rules, wrong numbers and true distractors that carry a number, but not a true distractor without numbers (for example "Cats are allowed" in a building that allows them). A second "judge" call per question would catch more, at the cost of latency and free-tier quota (8k tokens per minute on Groq).
-6. **Web UI.** The flow is documented as HTTP calls.
+6. **A production UI.** The included page is a validation tool: no design system, no accessibility review, no i18n.
 7. **Postgres, migrations, rate limiting, metrics.** SQLite with a schema file is enough for the exercise.
 8. **Prompt evaluation set.** Tests cover validation and fallbacks with scripted LLM outputs, not the quality of real model output.
 
@@ -209,6 +218,7 @@ src/
   source/               fetch with limits, markdown parsing and normalization
   scoring/score.ts      pure scoring
   db/                   schema (with immutability triggers) and repository
+public/index.html       minimal web UI (guest + front desk)
 rules/                  the two synthetic house-rules files (published raw)
 docs/requests.http      the HTTP flow
 test/                   scoring, parsing, validation, generator, API end to end

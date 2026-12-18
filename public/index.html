@@ -1,0 +1,353 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pre-arrival quiz</title>
+<style>
+  :root {
+    --bg: #f6f5f2; --card: #fff; --ink: #1d1d1f; --muted: #6b6b70; --line: #e3e1dc;
+    --accent: #2f5d8a; --ok: #2e7d4f; --ok-bg: #e6f2ea; --bad: #b3362d; --bad-bg: #f8e7e5; --warn-bg: #fbf3df;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--ink); background: var(--bg); }
+  header { background: var(--card); border-bottom: 1px solid var(--line); padding: 14px 24px; display: flex; gap: 24px; align-items: center; }
+  header h1 { font-size: 17px; margin: 0; }
+  nav button { background: none; border: 0; padding: 6px 2px; margin-right: 16px; font: inherit; color: var(--muted); cursor: pointer; border-bottom: 2px solid transparent; }
+  nav button.active { color: var(--ink); border-color: var(--accent); }
+  main { max-width: 880px; margin: 24px auto; padding: 0 16px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 18px 20px; margin-bottom: 16px; }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  input, select { font: inherit; padding: 7px 10px; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
+  button.primary, button.secondary { font: inherit; padding: 7px 14px; border-radius: 6px; cursor: pointer; border: 1px solid var(--accent); }
+  button.primary { background: var(--accent); color: #fff; }
+  button.secondary { background: #fff; color: var(--accent); }
+  button:disabled { opacity: .5; cursor: default; }
+  .muted { color: var(--muted); font-size: 13px; }
+  .q h3 { font-size: 15px; margin: 0 0 4px; }
+  .q label { display: flex; gap: 10px; align-items: flex-start; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; margin-top: 6px; cursor: pointer; }
+  .q label.correct { background: var(--ok-bg); border-color: var(--ok); }
+  .q label.wrong { background: var(--bad-bg); border-color: var(--bad); }
+  .quote { margin-top: 10px; padding: 8px 12px; border-left: 3px solid var(--accent); background: #f2f5f9; font-size: 13px; }
+  .badge { display: inline-block; padding: 2px 8px; border-radius: 99px; font-size: 12px; font-weight: 600; }
+  .badge.ok { background: var(--ok-bg); color: var(--ok); }
+  .badge.bad { background: var(--bad-bg); color: var(--bad); }
+  .badge.neutral { background: #eee; color: var(--muted); }
+  .score { font-size: 32px; font-weight: 700; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: .03em; }
+  .bar { height: 8px; background: var(--line); border-radius: 4px; min-width: 80px; }
+  .bar > div { height: 100%; background: var(--bad); border-radius: 4px; }
+  .error { background: var(--bad-bg); color: var(--bad); padding: 10px 12px; border-radius: 6px; margin-bottom: 12px; }
+  .note { background: var(--warn-bg); padding: 10px 12px; border-radius: 6px; font-size: 13px; }
+  h2 { font-size: 16px; margin: 0 0 12px; }
+  .hidden { display: none; }
+  a.link { color: var(--accent); cursor: pointer; text-decoration: underline; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Pre-arrival quiz</h1>
+  <nav><button id="tab-guest" class="active">Guest</button><button id="tab-desk">Front desk</button></nav>
+</header>
+<main>
+  <div id="error" class="error hidden"></div>
+  <section id="view-guest"></section>
+  <section id="view-desk" class="hidden"></section>
+</main>
+<script>
+/*
+ * Plain JavaScript, no build step. Every piece of text that comes from the API (and therefore
+ * possibly from the LLM) is inserted with textContent, never innerHTML.
+ */
+const $ = (id) => document.getElementById(id);
+
+/** el("div", {class: "card"}, "text", childNode, ...) — strings become text nodes. */
+function el(tag, attrs = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k.startsWith("on")) node.addEventListener(k.slice(2), v);
+    else if (k === "class") node.className = v;
+    else node.setAttribute(k, v === true ? "" : v);
+  }
+  for (const c of children.flat()) if (c !== null && c !== undefined && c !== false) node.append(c instanceof Node ? c : String(c));
+  return node;
+}
+
+function showError(msg) { const e = $("error"); e.textContent = msg; e.classList.toggle("hidden", !msg); }
+
+async function api(method, path, body, opsKey) {
+  const headers = {};
+  if (body !== undefined) headers["content-type"] = "application/json";
+  if (opsKey) headers["x-ops-key"] = opsKey;
+  const res = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw Object.assign(new Error(data.message || `HTTP ${res.status}`), { status: res.status, code: data.error });
+  return data;
+}
+
+// ---------------------------------------------------------------- tabs
+for (const [tab, view] of [["tab-guest", "view-guest"], ["tab-desk", "view-desk"]]) {
+  $(tab).addEventListener("click", () => {
+    showError("");
+    for (const t of ["tab-guest", "tab-desk"]) $(t).classList.toggle("active", t === tab);
+    for (const v of ["view-guest", "view-desk"]) $(v).classList.toggle("hidden", v !== view);
+    if (view === "view-desk") renderDesk();
+  });
+}
+
+// ---------------------------------------------------------------- guest
+const guest = { attempt: null, saving: 0 };
+
+function renderGuestStart() {
+  const input = el("input", { id: "guest-id", placeholder: "Booking reference, e.g. BK-1001", value: localStorage.getItem("guestId") || "" });
+  const start = el("button", { class: "primary", onclick: () => startQuiz(input.value.trim()) }, "Start or resume quiz");
+  $("view-guest").replaceChildren(
+    el("div", { class: "card" },
+      el("h2", {}, "Before you arrive"),
+      el("p", { class: "muted" }, "A short quiz about the house rules of your building. Your answers are saved as you go, so you can close the page and come back."),
+      el("div", { class: "row" }, input, start)),
+  );
+  input.addEventListener("keydown", (e) => e.key === "Enter" && start.click());
+}
+
+async function startQuiz(guestId) {
+  if (!guestId) return showError("Enter your booking reference.");
+  showError("");
+  const view = $("view-guest");
+  view.replaceChildren(el("div", { class: "card muted" }, "Preparing your quiz… (the first one for a building can take a few seconds while it is generated)"));
+  try {
+    localStorage.setItem("guestId", guestId);
+    guest.attempt = await api("POST", "/attempts", { guestId });
+    localStorage.setItem("attemptId", guest.attempt.attemptId);
+    renderAttempt();
+  } catch (err) {
+    showError(err.message);
+    renderGuestStart();
+  }
+}
+
+async function saveAnswer(q, selected) {
+  guest.saving++; updateSaveState();
+  try {
+    guest.attempt = await api("PUT", `/attempts/${guest.attempt.attemptId}/answers/${q.id}`, { selected });
+  } catch (err) { showError(err.message); }
+  guest.saving--; updateSaveState();
+}
+
+function updateSaveState() {
+  const s = $("save-state");
+  if (s) s.textContent = guest.saving > 0 ? "Saving…" : "All answers saved";
+}
+
+function renderAttempt() {
+  const a = guest.attempt;
+  const submitted = a.status === "submitted";
+  const header = el("div", { class: "card" },
+    el("div", { class: "row", style: "justify-content: space-between" },
+      el("div", {}, el("h2", { style: "margin:0" }, a.building), el("div", { class: "muted" }, `Guest ${a.guestId} · attempt ${a.attemptNumber}`)),
+      el("button", { class: "secondary", onclick: () => { localStorage.removeItem("attemptId"); renderGuestStart(); } }, "Switch guest")));
+
+  const parts = [header];
+  if (submitted) parts.push(resultCard(a));
+
+  a.questions.forEach((q, i) => parts.push(questionCard(q, i, submitted)));
+
+  if (!submitted) {
+    const unanswered = a.questions.filter((q) => q.selected.length === 0).length;
+    parts.push(el("div", { class: "card row", style: "justify-content: space-between" },
+      el("span", { id: "save-state", class: "muted" }, "All answers saved"),
+      el("button", {
+        class: "primary",
+        onclick: async () => {
+          const left = guest.attempt.questions.filter((q) => q.selected.length === 0).length;
+          if (left > 0 && !confirm(`${left} question(s) are unanswered and will score 0. Submit anyway?`)) return;
+          try { guest.attempt = await api("POST", `/attempts/${a.attemptId}/submit`); renderAttempt(); window.scrollTo(0, 0); }
+          catch (err) { showError(err.message); }
+        },
+      }, unanswered ? `Submit (${unanswered} unanswered)` : "Submit answers")));
+  }
+  $("view-guest").replaceChildren(...parts);
+}
+
+function resultCard(a) {
+  const r = a.result;
+  const actions = [];
+  if (r.canRetake) {
+    actions.push(el("button", {
+      class: "primary",
+      onclick: async () => {
+        $("view-guest").replaceChildren(el("div", { class: "card muted" }, "Building a new quiz without the rules you already got right…"));
+        try { guest.attempt = await api("POST", `/attempts/${a.attemptId}/retake`); localStorage.setItem("attemptId", guest.attempt.attemptId); renderAttempt(); }
+        catch (err) { showError(err.message); renderAttempt(); }
+      },
+    }, "Retake the quiz"));
+  }
+  return el("div", { class: "card" },
+    el("div", { class: "row", style: "justify-content: space-between" },
+      el("div", {},
+        el("div", { class: "score" }, `${r.percent.toFixed(1)}%`),
+        el("span", { class: `badge ${r.passed ? "ok" : "bad"}` }, r.passed ? "Passed" : "Not passed"),
+        el("span", { class: "muted" }, `  Pass mark ${r.passThresholdPercent}%, and no question about a fee or penalty rule left at zero.`)),
+      el("div", {}, actions)),
+    !r.passed && !r.canRetake ? el("p", { class: "note" }, "The front desk will go over the rules you missed with you at check-in.") : null);
+}
+
+function questionCard(q, i, submitted) {
+  const multiple = q.type === "multiple";
+  const name = `q-${q.id}`;
+  const labels = q.options.map((opt, idx) => {
+    const input = el("input", { type: multiple ? "checkbox" : "radio", name, value: idx, checked: q.selected.includes(idx), disabled: submitted });
+    input.addEventListener("change", () => {
+      const chosen = [...document.querySelectorAll(`input[name="${name}"]:checked`)].map((x) => Number(x.value));
+      saveAnswer(q, chosen);
+    });
+    let cls = "";
+    if (submitted) {
+      const isCorrect = q.result.correct.includes(idx);
+      if (isCorrect) cls = "correct";
+      else if (q.selected.includes(idx)) cls = "wrong";
+    }
+    return el("label", { class: cls }, input, el("span", {}, opt));
+  });
+  return el("div", { class: "card q" },
+    el("h3", {}, `${i + 1}. `, q.prompt),
+    el("div", { class: "muted" }, multiple ? "Choose all that apply" : "Choose one",
+      submitted ? ` · ${q.result.score.toFixed(2).replace(/\.00$/, "")} / 4 points` : ""),
+    labels,
+    submitted ? el("div", { class: "quote" }, el("strong", {}, "From the house rules: "), q.result.sourceQuote) : null);
+}
+
+// ---------------------------------------------------------------- front desk
+const desk = { key: sessionStorage.getItem("opsKey") || "" };
+
+function renderDesk() {
+  const view = $("view-desk");
+  if (!desk.key) {
+    const input = el("input", { type: "password", placeholder: "OPS_API_KEY from .env" });
+    const go = el("button", { class: "primary", onclick: () => { desk.key = input.value.trim(); sessionStorage.setItem("opsKey", desk.key); renderDesk(); } }, "Open");
+    input.addEventListener("keydown", (e) => e.key === "Enter" && go.click());
+    return view.replaceChildren(el("div", { class: "card" }, el("h2", {}, "Front desk access"), el("div", { class: "row" }, input, go)));
+  }
+  view.replaceChildren(el("div", { class: "card muted" }, "Loading…"));
+  loadDesk().catch((err) => {
+    if (err.status === 401) { desk.key = ""; sessionStorage.removeItem("opsKey"); showError("Wrong key."); return renderDesk(); }
+    showError(err.message);
+  });
+}
+
+async function loadDesk() {
+  const [attempts, missed, quizzes] = await Promise.all([
+    api("GET", "/ops/attempts", undefined, desk.key),
+    api("GET", "/ops/most-missed", undefined, desk.key),
+    api("GET", "/ops/quizzes", undefined, desk.key),
+  ]);
+  $("view-desk").replaceChildren(generateCard(), attemptsCard(attempts), missedCard(missed), quizzesCard(quizzes), el("div", { id: "audit" }));
+}
+
+function generateCard() {
+  const strategy = el("select", {}, ...["by-section", "by-risk", "by-past-mistakes"].map((s) => el("option", { value: s }, s)));
+  const btn = el("button", {
+    class: "primary",
+    onclick: async () => {
+      btn.disabled = true; btn.textContent = "Generating…";
+      try { const q = await api("POST", "/ops/quizzes", { strategy: strategy.value }, desk.key); await loadDesk(); showAudit(q.quizId); }
+      catch (err) { showError(err.message); btn.disabled = false; btn.textContent = "Generate"; }
+    },
+  }, "Generate");
+  return el("div", { class: "card" },
+    el("h2", {}, "Shared quiz"),
+    el("p", { class: "muted" }, "Generate a new quiz for the current house rules. New guests get the latest one; guests already in progress keep theirs."),
+    el("div", { class: "row" }, strategy, btn));
+}
+
+function attemptsCard(rows) {
+  return el("div", { class: "card" },
+    el("h2", {}, "Guest results"),
+    rows.length === 0 ? el("p", { class: "muted" }, "No attempts yet.") :
+      el("table", {},
+        el("thead", {}, el("tr", {}, ...["Guest", "Attempt", "Score", "Result", "Rules to go over at check-in", ""].map((h) => el("th", {}, h)))),
+        el("tbody", {}, ...rows.map((r) => el("tr", {},
+          el("td", {}, r.guestId),
+          el("td", {}, `#${r.attemptNumber}`),
+          el("td", {}, r.percent === null ? "—" : `${r.percent.toFixed(1)}%`),
+          el("td", {}, r.status === "in_progress" ? el("span", { class: "badge neutral" }, "In progress") : el("span", { class: `badge ${r.passed ? "ok" : "bad"}` }, r.passed ? "Passed" : "Not passed")),
+          el("td", {}, r.missedSections.join(", ") || "—"),
+          el("td", {}, el("a", { class: "link", onclick: () => showAudit(r.quizId) }, "quiz")))))));
+}
+
+function missedCard(m) {
+  const bar = (rate) => el("div", { class: "bar" }, el("div", { style: `width:${Math.round(rate * 100)}%` }));
+  return el("div", { class: "card" },
+    el("h2", {}, "Most missed rules"),
+    el("p", { class: "muted" }, "Submitted answers below 4 points. A rule many guests miss is probably unclear: reword it, or mention it in the welcome message and at check-in."),
+    m.bySection.length === 0 ? el("p", { class: "muted" }, "No submitted answers yet.") :
+      el("table", {},
+        el("thead", {}, el("tr", {}, ...["Section", "Missed", "Miss rate", ""].map((h) => el("th", {}, h)))),
+        el("tbody", {}, ...m.bySection.map((s) => el("tr", {},
+          el("td", {}, s.section), el("td", {}, `${s.missed} / ${s.answered}`), el("td", {}, `${Math.round(s.missRate * 100)}%`), el("td", {}, bar(s.missRate)))))),
+    m.byQuestionInCurrentSharedQuiz.length === 0 ? null : el("div", {},
+      el("h2", { style: "margin-top:18px" }, "By question, current shared quiz"),
+      el("table", {},
+        el("thead", {}, el("tr", {}, ...["#", "Question", "Missed", "Avg points"].map((h) => el("th", {}, h)))),
+        el("tbody", {}, ...m.byQuestionInCurrentSharedQuiz.map((q) => el("tr", {},
+          el("td", {}, q.position + 1), el("td", {}, q.prompt), el("td", {}, `${q.missed} / ${q.answered}`), el("td", {}, q.avgScore)))))));
+}
+
+function quizzesCard(rows) {
+  return el("div", { class: "card" },
+    el("h2", {}, "Quizzes"),
+    rows.length === 0 ? el("p", { class: "muted" }, "No quiz generated yet.") :
+      el("table", {},
+        el("thead", {}, el("tr", {}, ...["Created", "Building", "For", "Strategy", "Generated by", "Attempts", ""].map((h) => el("th", {}, h)))),
+        el("tbody", {}, ...rows.map((q) => el("tr", {},
+          el("td", {}, new Date(q.createdAt).toLocaleString()),
+          el("td", {}, q.building),
+          el("td", {}, q.personalizedFor ? `retake of ${q.personalizedFor}` : "all guests"),
+          el("td", {}, q.strategy),
+          el("td", {}, q.generators.join(" + ")),
+          el("td", {}, q.attempts),
+          el("td", {}, el("a", { class: "link", onclick: () => showAudit(q.quizId) }, "audit")))))));
+}
+
+async function showAudit(quizId) {
+  const box = $("audit");
+  box.replaceChildren(el("div", { class: "card muted" }, "Loading quiz…"));
+  try {
+    const q = await api("GET", `/ops/quizzes/${quizId}`, undefined, desk.key);
+    box.replaceChildren(el("div", { class: "card" },
+      el("h2", {}, "Quiz audit"),
+      el("p", { class: "muted" }, `${q.building} · ${q.strategy} · ${q.generators.join(" + ")} · prompt ${q.promptVersion}`),
+      el("p", { class: "muted" }, `LLM: ${q.llm.calls} call(s), ${q.llm.failedCalls} failed, ${q.llm.totalTokens} tokens, ${q.llm.totalLatencyMs} ms`),
+      ...q.llm.detail.filter((c) => !c.ok).map((c) => el("p", { class: "note" }, `${c.provider} failed: ${c.error}`)),
+      el("table", {},
+        el("thead", {}, el("tr", {}, ...["#", "Question and answers", "Weight", "Risk", "Source"].map((h) => el("th", {}, h)))),
+        el("tbody", {}, ...q.questions.map((x) => el("tr", {},
+          el("td", {}, x.position + 1),
+          el("td", {}, el("div", {}, x.prompt), el("div", { class: "muted" }, x.options.map((o, i) => (x.correct.includes(i) ? `✔ ${o}` : `✗ ${o}`)).join("   ")), el("div", { class: "quote" }, x.sourceQuote)),
+          el("td", {}, x.weight),
+          el("td", {}, el("span", { class: `badge ${x.risk === "high" ? "bad" : "neutral"}` }, x.risk)),
+          el("td", {}, x.origin))))),
+      q.rejectedCandidates.length === 0 ? null : el("div", {},
+        el("h2", { style: "margin-top:18px" }, `Rejected by validation (${q.rejectedCandidates.length})`),
+        el("p", { class: "muted" }, "Questions the LLM proposed that guests never saw, and why."),
+        el("table", {},
+          el("thead", {}, el("tr", {}, ...["Reason", "Question", "Claimed quote"].map((h) => el("th", {}, h)))),
+          el("tbody", {}, ...q.rejectedCandidates.map((r) => el("tr", {}, el("td", {}, r.reason), el("td", {}, r.prompt || "—"), el("td", { class: "muted" }, r.quote || "—"))))))));
+    box.scrollIntoView({ behavior: "smooth" });
+  } catch (err) { showError(err.message); box.replaceChildren(); }
+}
+
+// ---------------------------------------------------------------- boot
+(async () => {
+  const id = localStorage.getItem("attemptId");
+  if (id) {
+    try { guest.attempt = await api("GET", `/attempts/${id}`); return renderAttempt(); } catch { localStorage.removeItem("attemptId"); }
+  }
+  renderGuestStart();
+})();
+</script>
+</body>
+</html>

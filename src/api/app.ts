@@ -1,4 +1,7 @@
 import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { AppError } from "../service/errors.js";
@@ -38,6 +41,11 @@ export function buildApp(service: QuizService, opts: { opsApiKey: string; logger
 
   app.get("/health", async () => ({ ok: true }));
 
+  // Minimal web UI (optional in the brief): one static page, same API as everything else.
+  // Resolved from this file so it works from src/ (tsx) and dist/ (build).
+  const uiPath = join(dirname(fileURLToPath(import.meta.url)), "../../public/index.html");
+  app.get("/", async (_req, reply) => reply.type("text/html; charset=utf-8").header("content-security-policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'").send(readFileSync(uiPath, "utf8")));
+
   // ---------- guest flow ----------
   app.post("/attempts", async (req, reply) => {
     const body = parse(z.object({ guestId: GuestIdSchema }), req.body);
@@ -62,6 +70,8 @@ export function buildApp(service: QuizService, opts: { opsApiKey: string; logger
     const body = parse(z.object({ strategy: StrategySchema.optional() }).optional(), req.body ?? undefined);
     return reply.status(201).send(await service.createSharedQuiz(body?.strategy));
   });
+
+  app.get("/ops/quizzes", { preHandler: requireOps }, async () => service.listQuizzes());
 
   app.get("/ops/quizzes/:id", { preHandler: requireOps }, async (req) => service.quizReport(parse(IdParam, req.params).id));
 

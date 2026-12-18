@@ -122,12 +122,20 @@ describe("guest flow over HTTP", () => {
     expect(((await start("BK-RETAKE")).json() as View).attemptId).toBe(second.attemptId);
   });
 
-  it("a guest who already submitted cannot silently start over", async () => {
+  it("a guest who already submitted gets their result back, never a silent new attempt", async () => {
     const view = (await start("BK-2")).json() as View;
-    await ctx.app.inject({ method: "POST", url: `/attempts/${view.attemptId}/submit` });
+    const submitted = (await ctx.app.inject({ method: "POST", url: `/attempts/${view.attemptId}/submit` })).json() as View;
     const r = await start("BK-2");
-    expect(r.statusCode).toBe(409);
-    expect(r.json()).toMatchObject({ error: "already_submitted" });
+    expect(r.statusCode).toBe(200);
+    expect(r.json()).toMatchObject({ attemptId: view.attemptId, status: "submitted", result: submitted.result });
+    expect(ctx.db.prepare("SELECT COUNT(*) AS n FROM attempts WHERE guest_id = 'BK-2'").get()).toEqual({ n: 1 });
+  });
+
+  it("serves the web UI", async () => {
+    const r = await ctx.app.inject({ method: "GET", url: "/" });
+    expect(r.statusCode).toBe(200);
+    expect(r.headers["content-type"]).toContain("text/html");
+    expect(r.body).toContain("Pre-arrival quiz");
   });
 
   it("rejects bad input", async () => {
@@ -169,8 +177,11 @@ describe("operations endpoints", () => {
     expect(q1).toMatchObject({ missed: 0, answered: 3 });
     expect(mm.bySection.length).toBeGreaterThan(0);
 
-    const desk = (await app.inject({ method: "GET", url: "/ops/attempts", headers: OPS })).json() as { passed: boolean; missedSections: string[] }[];
+    const desk = (await app.inject({ method: "GET", url: "/ops/attempts", headers: OPS })).json() as { passed: boolean; missedSections: string[]; quizId: string }[];
     expect(desk).toHaveLength(3);
+    expect(desk.every((d) => d.quizId === (quiz.json() as { quizId: string }).quizId)).toBe(true);
+    const list = (await app.inject({ method: "GET", url: "/ops/quizzes", headers: OPS })).json() as { attempts: number; generators: string[] }[];
+    expect(list).toMatchObject([{ attempts: 3, generators: ["deterministic"] }]);
     expect(desk.every((d) => d.passed === false && d.missedSections.length > 0)).toBe(true);
   });
 
