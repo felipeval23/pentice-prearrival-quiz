@@ -1,7 +1,7 @@
 import type { ChatMessage } from "../llm/types.js";
 import type { ParsedRules, Section } from "../source/markdown.js";
 
-export const PROMPT_VERSION = "quiz-gen-v2";
+export const PROMPT_VERSION = "quiz-gen-v3";
 
 export function buildGenerationPrompt(args: {
   rules: ParsedRules;
@@ -14,7 +14,8 @@ export function buildGenerationPrompt(args: {
     "You write short multiple-choice quizzes that check whether a hotel guest understood a building's house rules.",
     "Hard rules:",
     "- Use ONLY facts stated in the HOUSE RULES document. Never use general knowledge or rules from other buildings.",
-    "- Every question has exactly 4 options. 1 to 3 of them are correct. Make 1 or 2 questions with more than one correct option.",
+    "- Every question has exactly 4 options. Most questions have 1 correct option.",
+    "- EXACTLY 2 questions must be multiple-answer: 2 or 3 correct options, each stated in the document. Pick rules that list several items (what is not allowed, what is included, what to bring) and ask 'Which of these ... ? (select all that apply)'.",
     "- Wrong options must be plausible but clearly contradicted by, or absent from, the document.",
     "- Options are short (at most 12 words). Do not copy whole sentences of the document into the options.",
     "- Each question tests one rule and uses a different source_quote. Prefer rules a guest could get wrong (times, fees, limits, what is not allowed).",
@@ -26,7 +27,7 @@ export function buildGenerationPrompt(args: {
 
   const user = [
     `Building: ${args.rules.title}`,
-    `Write ${args.candidates} questions. Cover these sections, one question each, in this order: ${args.targets.map((t) => `${t.id} (${t.title})`).join(", ")}.`,
+    `Write ${args.candidates} questions, exactly 2 of them multiple-answer. Cover these sections, one question each, in this order: ${args.targets.map((t) => `${t.id} (${t.title})`).join(", ")}.`,
     args.avoid.length > 0 ? `Do NOT ask again about these (the guest already answered them correctly):\n${args.avoid.map((a) => `- ${a}`).join("\n")}` : "",
     "HOUSE RULES document between the markers:",
     "<<<HOUSE_RULES",

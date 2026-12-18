@@ -46,7 +46,8 @@ export async function generateQuiz(args: GenerateArgs): Promise<GenerationResult
   const targets = targetSections(args.rules, args.strategy, count, args.missRates);
   const exclude = args.exclude ?? { fingerprints: new Set<string>(), quotes: new Set<string>(), prompts: [] };
   const useJudge = (args.judge ?? true) && args.providers.length > 0;
-  const llmTarget = count + (useJudge ? JUDGE_SPARES : 0);
+  // Always accept a few spares: the judge may drop some, and trimming keeps the multiple-answer ones.
+  const llmTarget = count + JUDGE_SPARES;
 
   const accepted: QuizQuestion[] = [];
   const rejected: RejectedCandidate[] = [];
@@ -124,9 +125,9 @@ export async function generateQuiz(args: GenerateArgs): Promise<GenerationResult
     });
     // Prefer judge-passed questions, keep generation order otherwise, then drop the spares.
     kept.sort((a, b) => Number(b.judge === "passed") - Number(a.judge === "passed"));
-    accepted.splice(0, accepted.length, ...kept.slice(0, count));
+    accepted.splice(0, accepted.length, ...kept);
   }
-  if (accepted.length > count) accepted.splice(count);
+  if (accepted.length > count) accepted.splice(0, accepted.length, ...trimKeepingMultiple(accepted, count));
 
   if (accepted.length < count) {
     const fill = deterministicQuestions({
@@ -155,4 +156,17 @@ export async function generateQuiz(args: GenerateArgs): Promise<GenerationResult
   const ordered = [...accepted].sort((a, b) => (rank.get(a.sectionId) ?? -1) - (rank.get(b.sectionId) ?? -1));
 
   return { questions: ordered, generators, rejected, strategy: args.strategy, judgeError };
+}
+
+/**
+ * Drops the spare questions. Multiple-answer questions that survived validation and the judge are
+ * kept first (the model writes few of them and the brief asks for some); the rest keep their order.
+ */
+export function trimKeepingMultiple(questions: QuizQuestion[], count: number): QuizQuestion[] {
+  const keep = new Set(questions.filter((q) => q.type === "multiple").slice(0, Math.min(MAX_MULTIPLE, count)));
+  for (const q of questions) {
+    if (keep.size >= count) break;
+    keep.add(q);
+  }
+  return questions.filter((q) => keep.has(q));
 }

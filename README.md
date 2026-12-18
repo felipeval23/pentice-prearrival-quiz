@@ -20,7 +20,7 @@ Requires Node.js 22.13 or newer. There are no native modules, so `npm install` n
 ```bash
 npm install
 cp .env.example .env        # set HOUSE_RULES_URL, OPS_API_KEY and (optionally) LLM_API_KEY
-npm test                    # 96 tests, no network, no API key needed
+npm test                    # 98 tests, no network, no API key needed
 npm run dev                 # http://localhost:3000
 ```
 
@@ -133,6 +133,7 @@ The LLM writes questions; code decides everything else: which sections, what is 
 | Options wrote "10 PM", the rules say "10:00 PM": 7 valid questions rejected in one run | Times compared in one canonical format |
 | HTTP 429 on the free tier (8k tokens/minute) on the second quiz in a row | Already covered: next provider, then deterministic fallback |
 | "Which animals are prohibited?" keyed to "Cats" only, when the rules say "cats and other animals" (so "Birds" is true too). No number, so the fact check cannot see it | LLM judge, blind to the key, per option; on that exact question the real judge answered `"Birds" is also true` |
+| After the prompt said "1 or 2 questions with more than one correct option", 0 of 11 candidates had more than one, in several runs; and a multiple-answer question written last was cut with the spares | Prompt asks for exactly 2 and for rules that list several items; spare trimming keeps the multiple-answer questions that passed every check. In 3 real runs after the change: 1, 1 and 0 survived (the third run's two were wrong and the judge dropped them) |
 | The fact check rejected "One complaint ends stay" as true, because "two complaints in one stay" contains "1" | Known false positive, left as is: it errs on the safe side (drops a good question, never punishes a guest) |
 
 ### Scoring (`src/scoring/score.ts`, tested in `test/scoring.test.ts`)
@@ -185,6 +186,7 @@ Immutability is enforced by SQLite triggers, not only by the API: an `UPDATE` on
 - `guestId` is the booking reference from the reservation system, trusted as given. There is no guest login (see NOT BUILT).
 - One shared quiz per version of the house rules, the same for every guest, so "most missed question" compares like with like. Retakes are personalized, so they count in the per-section stats, not per question.
 - The quiz is generated ahead of time by operations (`POST /ops/quizzes`). If a guest arrives first, it is generated on the fly (slower, bounded by the timeouts).
+- "Some questions allow multiple answers" is a target, not a quota: the model is asked for 2, at most 2 are kept, and when none survives validation and the judge the quiz goes out with single-answer questions only. A wrong multiple-answer question is worse than none.
 - The guest is told whether a question has one or several correct answers (`type`), as on a normal form.
 - "High risk" is decided by code from the source sentence (money, fee, towing, end of stay, not allowed), never by the LLM.
 - The ordering puts the most important sections last because the brief's weights grow with position.
@@ -227,7 +229,7 @@ and ran them against the real model.
   (single-flight generation, last-known rules when the URL is down, rate limits).
 
 **What the AI did**
-- Wrote the code and 96 tests, ran them, and tested the agent against Groq with both buildings.
+- Wrote the code and 98 tests, ran them, and tested the agent against Groq with both buildings.
 
 **What real model output changed** (each case is now a test, see "What real model output taught us")
 - The planned model had been retired; the replacement returned empty JSON until structured
@@ -260,7 +262,7 @@ and ran them against the real model.
 
 About 3 hours in total:
 
-- **~1.5 h building and testing with the AI assistant:** planning and prioritizing, code, 96 tests, runs against the real model with both buildings, the UI, the judge and the hardening fixes. The commit history (20:21 to 21:09 UTC) covers the end of each stage, not its start: the first six commits were made together once the core worked.
+- **~1.5 h building and testing with the AI assistant:** planning and prioritizing, code, 98 tests, runs against the real model with both buildings, the UI, the judge and the hardening fixes. The commit history (20:21 to 21:09 UTC) covers the end of each stage, not its start: the first six commits were made together once the core worked.
 - **~1.5 h on my own:** reading the brief and the house rules, running the app locally with both buildings, and reviewing the code until I could explain every decision in this README.
 
 ---

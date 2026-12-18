@@ -4,6 +4,7 @@ import { deterministicQuestions, extractFacts } from "../src/quiz/deterministic.
 import { generateQuiz } from "../src/quiz/generator.js";
 import { targetSections } from "../src/quiz/strategies.js";
 import { validateCandidate } from "../src/quiz/validate.js";
+import { buildGenerationPrompt } from "../src/quiz/prompt.js";
 import { FakeProvider, HARBOR, harborLlmOutput, PINE } from "./helpers.js";
 
 const harbor = parseRules(HARBOR);
@@ -112,6 +113,25 @@ describe("generateQuiz (the agent)", () => {
     const r = await generateQuiz({ ...base, providers: [new FakeProvider("fake:short", [JSON.stringify(partial)])] });
     expect(r.questions).toHaveLength(6);
     expect(r.generators).toEqual(["fake:short", "deterministic"]);
+  });
+
+  it("keeps a valid multiple-answer question when trimming spares, even if the LLM wrote it last", async () => {
+    // Seen with the real model: multiple-answer questions are rare, and the spare trimming dropped them.
+    const out = JSON.parse(harborLlmOutput());
+    const multiIndex = out.questions.findIndex((q: { correct_indices: number[] }) => q.correct_indices.length > 1);
+    out.questions.push(
+      { section: "x", question: "How much does a lost key card cost?", options: ["$10", "$25", "$50", "Free"], correct_indices: [1], source_quote: "Lost key cards cost **$25** each." },
+      ...out.questions.splice(multiIndex, 1),
+    );
+    const r = await generateQuiz({ ...base, providers: [new FakeProvider("fake", [JSON.stringify(out)])], judge: false });
+    expect(r.questions).toHaveLength(6);
+    expect(r.questions.filter((q) => q.type === "multiple")).toHaveLength(1);
+  });
+
+  it("asks the LLM for exactly 2 multiple-answer questions", () => {
+    const [system, user] = buildGenerationPrompt({ rules: harbor, markdown: HARBOR, targets: harbor.sections.slice(0, 6), candidates: 8, avoid: [] });
+    expect(system!.content).toMatch(/EXACTLY 2 questions must be multiple-answer/);
+    expect(user!.content).toMatch(/exactly 2 of them multiple-answer/);
   });
 
   it("caps multiple-answer questions at 2 and never uses the same quote twice", async () => {
