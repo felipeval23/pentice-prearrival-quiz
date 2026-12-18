@@ -114,6 +114,23 @@ describe("generateQuiz (the agent)", () => {
     expect(r.generators).toEqual(["fake:short", "deterministic"]);
   });
 
+  it("caps multiple-answer questions at 2 and never uses the same quote twice", async () => {
+    const out = JSON.parse(harborLlmOutput());
+    const multi = (q: string, quote: string) => ({ question: q, options: ["No smoking on balconies", "Fee is $300", "Vaping allowed", "Smoking in garage"], correct_indices: [0, 1], source_quote: quote, section: "x" });
+    const q1 = "Smoking and vaping are not allowed anywhere in the building, including balconies. The cleaning fee for smoking is **$300**.";
+    out.questions.unshift(multi("Which are true about smoking (a)?", q1), multi("Which are true about smoking (b)?", q1));
+    const r = await generateQuiz({ ...base, providers: [new FakeProvider("fake", [JSON.stringify(out)])] });
+    expect(r.questions.filter((q) => q.type === "multiple").length).toBeLessThanOrEqual(2);
+    const quotes = r.questions.map((q) => q.sourceQuote.replace(/\*/g, ""));
+    expect(new Set(quotes).size).toBe(quotes.length);
+    expect(r.rejected.map((x) => x.reason)).toContain("same source quote as another question");
+  });
+
+  it("keeps the claimed quote of a rejected candidate for auditing", async () => {
+    const r = await generateQuiz({ ...base, providers: [new FakeProvider("fake", [harborLlmOutput()])] });
+    expect(r.rejected.find((x) => x.reason.includes("not found"))?.quote).toContain("pool closes");
+  });
+
   it("never repeats a question the guest already answered correctly", async () => {
     const first = await generateQuiz({ ...base, providers: [] });
     const known = first.questions.slice(0, 3);

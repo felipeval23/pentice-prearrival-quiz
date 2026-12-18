@@ -23,6 +23,8 @@ export interface QuizQuestion {
 export interface RejectedCandidate {
   reason: string;
   prompt?: string;
+  /** The quote the LLM claimed, kept for auditing false rejections. */
+  quote?: string;
 }
 
 export interface GenerationResult {

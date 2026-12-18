@@ -4,19 +4,66 @@ import { LlmCandidateSchema } from "./llmSchema.js";
 import { riskOf } from "./risk.js";
 import type { QuizQuestion } from "./types.js";
 
-export type ValidationOutcome = { ok: true; question: QuizQuestion } | { ok: false; reason: string; prompt?: string };
+export type ValidationOutcome = { ok: true; question: QuizQuestion } | { ok: false; reason: string; prompt?: string; quote?: string };
 
 const BANNED_OPTIONS = /\b(all|none|both|neither) of (the )?(above|these|them)\b/i;
 /** Money, clock times (with am/pm when present) and bare numbers. Units are ignored on purpose. */
 const FACT_TOKEN = /\$\s?\d+(?:\.\d+)?|\b\d{1,2}:\d{2}(?:\s?[ap]m\b)?|\b\d+(?:\.\d+)?\b/gi;
 
+const NUMBER_WORDS: Record<string, string> = { one: "1", two: "2", three: "3", four: "4", five: "5", six: "6", seven: "7", eight: "8", nine: "9", ten: "10", twelve: "12" };
+
+/** "two hours" and "2 hours" must compare equal. */
+function digits(text: string): string {
+  return text.replace(/\b(one|two|three|four|five|six|seven|eight|nine|ten|twelve)\b/g, (w) => NUMBER_WORDS[w]!);
+}
+
 function factTokens(text: string): string[] {
-  return (normalize(text).match(FACT_TOKEN) ?? []).map((t) => t.replace(/\s+/g, ""));
+  return (digits(normalize(text)).match(FACT_TOKEN) ?? []).map((t) => t.replace(/\s+/g, ""));
+}
+
+const STOPWORDS = new Set("the a an and or of to in on at for is are be by with your you it its no not per from this that if any all can may must only after before".split(" "));
+
+function contentWords(text: string): string[] {
+  return normalize(text).replace(/[^a-z0-9\s]/g, " ").split(/\s+/).filter((w) => w.length > 2 && !STOPWORDS.has(w) && !/^\d/.test(w));
+}
+
+/**
+ * A quote is grounded when it appears verbatim, or when it is several sentences that EACH appear
+ * verbatim (the LLM sometimes joins two true sentences from different paragraphs).
+ */
+function quoteIsGrounded(rules: ParsedRules, quote: string): boolean {
+  const norm = normalize(quote);
+  if (rules.normalizedText.includes(norm)) return true;
+  const parts = norm.split(/(?<=[.!?;])\s+/).map((p) => p.trim()).filter(Boolean);
+  return parts.length > 1 && parts.every((p) => p.length >= 15 && rules.normalizedText.includes(p));
+}
+
+/**
+ * Heuristic for a wrong option that is actually TRUE somewhere in the rules: it carries a fact
+ * (amount, time, number) found in a sentence that also shares most of its words. Such a question
+ * would penalize a guest who knows the rules, so it is dropped. Conservative on purpose: it may drop
+ * a fine question, never the reverse. Options without facts cannot be checked this way (see README).
+ */
+function wrongOptionLooksTrue(rules: ParsedRules, option: string): boolean {
+  const facts = factTokens(option);
+  if (facts.length === 0) return false;
+  const words = contentWords(option);
+  if (words.length === 0) return false;
+  return rules.sections.some((s) =>
+    s.sentences.some((sentence) => {
+      const sentenceFacts = new Set(factTokens(sentence));
+      if (!facts.every((f) => sentenceFacts.has(f))) return false;
+      const sentenceWords = new Set(contentWords(sentence));
+      const shared = words.filter((w) => sentenceWords.has(w) || sentenceWords.has(w.replace(/s$/, ""))).length;
+      return shared / words.length >= 0.5;
+    }),
+  );
 }
 
 /** Finds which section contains the (normalized) quote. The quote decides the section, not the LLM's claim. */
 function sectionForQuote(rules: ParsedRules, normQuote: string) {
-  return rules.sections.find((s) => normalize(s.text).includes(normQuote));
+  const first = normQuote.split(/(?<=[.!?;])\s+/)[0] ?? normQuote;
+  return rules.sections.find((s) => normalize(s.text).includes(normQuote)) ?? rules.sections.find((s) => normalize(s.text).includes(first));
 }
 
 /**
@@ -26,6 +73,7 @@ function sectionForQuote(rules: ParsedRules, normQuote: string) {
  *  2. No "all/none of the above" (they break per-option scoring).
  *  3. Grounding: source_quote must appear verbatim (after normalization) in the house rules.
  *  4. Support: every number, time or amount in a correct option must appear in the quote.
+ *  5. No true distractors: a wrong option must not be a fact stated in the rules (heuristic).
  */
 export function validateCandidate(raw: unknown, rules: ParsedRules): ValidationOutcome {
   const parsed = LlmCandidateSchema.safeParse(raw);
@@ -47,12 +95,18 @@ export function validateCandidate(raw: unknown, rules: ParsedRules): ValidationO
 
   const normQuote = normalize(c.source_quote);
   if (normQuote.length < 15) return { ok: false, reason: "source quote too short to verify", prompt };
-  if (!rules.normalizedText.includes(normQuote)) return { ok: false, reason: "source quote not found in house rules (unsupported)", prompt };
+  if (!quoteIsGrounded(rules, c.source_quote)) return { ok: false, reason: "source quote not found in house rules (unsupported)", prompt, quote: c.source_quote };
 
   const quoteTokens = new Set(factTokens(c.source_quote));
   for (const i of correct) {
     const missing = factTokens(options[i]!).filter((t) => !quoteTokens.has(t));
-    if (missing.length > 0) return { ok: false, reason: `correct option has facts not in quote: ${missing.join(", ")}`, prompt };
+    if (missing.length > 0) return { ok: false, reason: `correct option has facts not in quote: ${missing.join(", ")}`, prompt, quote: c.source_quote };
+  }
+
+  for (let i = 0; i < 4; i++) {
+    if (!correct.includes(i) && wrongOptionLooksTrue(rules, options[i]!)) {
+      return { ok: false, reason: `wrong option "${options[i]}" is stated as true in the rules`, prompt, quote: c.source_quote };
+    }
   }
 
   const section = sectionForQuote(rules, normQuote) ?? rules.sections[0];

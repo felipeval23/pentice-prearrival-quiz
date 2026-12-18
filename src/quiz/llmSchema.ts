@@ -16,6 +16,36 @@ export const LlmEnvelopeSchema = z.object({
   questions: z.array(z.unknown()),
 });
 
+/**
+ * The same shape as a JSON Schema, sent to providers that support strict structured output.
+ * It only guarantees the SHAPE; meaning (4 options, valid indices, grounding) is still checked by validate.ts.
+ */
+export const QUIZ_JSON_SCHEMA = {
+  name: "house_rules_quiz",
+  schema: {
+    type: "object",
+    additionalProperties: false,
+    required: ["questions"],
+    properties: {
+      questions: {
+        type: "array",
+        items: {
+          type: "object",
+          additionalProperties: false,
+          required: ["section", "question", "options", "correct_indices", "source_quote"],
+          properties: {
+            section: { type: "string" },
+            question: { type: "string" },
+            options: { type: "array", items: { type: "string" } },
+            correct_indices: { type: "array", items: { type: "integer" } },
+            source_quote: { type: "string" },
+          },
+        },
+      },
+    },
+  },
+};
+
 export type LlmCandidate = z.infer<typeof LlmCandidateSchema>;
 
 /** Extracts the first JSON object from a model answer, tolerating code fences and chatter around it. */

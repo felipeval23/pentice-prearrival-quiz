@@ -29,6 +29,31 @@ describe("validateCandidate", () => {
     expect(r).toMatchObject({ ok: false, reason: expect.stringContaining("not found") });
   });
 
+  it("treats number words and digits as the same fact", () => {
+    const r = validateCandidate(candidate("When does the door code arrive?", ["2 hours before check-in", "At check-in", "The day before", "1 hour before check-in"], [0], "Your door code arrives by SMS **two hours before check-in**."), harbor);
+    expect(r.ok).toBe(true);
+  });
+
+  // Both cases below come from real gpt-oss-120b output during development.
+  it("rejects a question whose 'wrong' options are true facts of the rules", () => {
+    const r = validateCandidate(
+      candidate("When can you request a late checkout and what does it cost?", ["Late checkout costs $50 on Fridays", "Late checkout is available every day", "Missing key fee is $60", "Damage photos are sent within 48 hours"], [0],
+        "Late check-out is not available Sunday to Thursday. On Friday and Saturday it can be booked until **1:00 PM** for **$50**, subject to the next arrival."),
+      pine,
+    );
+    expect(r).toMatchObject({ ok: false, reason: expect.stringContaining("stated as true") });
+  });
+
+  it("accepts a quote made of true sentences from different paragraphs", () => {
+    const r = validateCandidate(candidate("What are check-in and check-out times?", ["3:00 PM and 10:00 AM", "4:00 PM and 11:00 AM", "2:00 PM and noon", "5:00 PM and 9:00 AM"], [0], "Check-in is from **3:00 PM**. Check-out is at **10:00 AM**."), pine);
+    expect(r.ok).toBe(true);
+  });
+
+  it("still rejects a composite quote when one sentence is invented", () => {
+    const r = validateCandidate(candidate("What are check-in and check-out times?", ["3:00 PM and 10:00 AM", "4:00 PM and 11:00 AM", "2:00 PM and noon", "5:00 PM and 9:00 AM"], [0], "Check-in is from **3:00 PM**. Check-out is at 10:00 AM sharp, no exceptions."), pine);
+    expect(r.ok).toBe(false);
+  });
+
   it("rejects a real quote used to support a wrong answer", () => {
     const r = validateCandidate(candidate("When is check-out?", ["10:00 AM", "11:00 AM", "Noon", "9:00 AM"], [1], "Check-out is at **10:00 AM**."), pine);
     expect(r).toMatchObject({ ok: false, reason: expect.stringContaining("not in quote") });

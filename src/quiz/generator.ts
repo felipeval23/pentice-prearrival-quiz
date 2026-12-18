@@ -2,7 +2,7 @@ import { callWithTimeout } from "../llm/withTimeout.js";
 import type { LlmCallLogger, LlmProvider } from "../llm/types.js";
 import { normalize, type ParsedRules } from "../source/markdown.js";
 import { deterministicQuestions } from "./deterministic.js";
-import { extractJson, LlmEnvelopeSchema } from "./llmSchema.js";
+import { extractJson, LlmEnvelopeSchema, QUIZ_JSON_SCHEMA } from "./llmSchema.js";
 import { buildGenerationPrompt } from "./prompt.js";
 import { targetSections, type SectionMissRates } from "./strategies.js";
 import type { GenerationResult, QuizQuestion, RejectedCandidate, Strategy } from "./types.js";
@@ -10,6 +10,8 @@ import { validateCandidate } from "./validate.js";
 
 export const MIN_QUESTIONS = 5;
 export const MAX_QUESTIONS = 8;
+/** Multiple-answer questions are harder and noisier to score; cap them whatever the LLM returns. */
+export const MAX_MULTIPLE = 2;
 
 export interface GenerateArgs {
   markdown: string;
@@ -43,12 +45,18 @@ export async function generateQuiz(args: GenerateArgs): Promise<GenerationResult
   const generators: string[] = [];
   const seen = new Set<string>();
 
-  const accept = (q: QuizQuestion): boolean => {
-    if (seen.has(q.fingerprint) || exclude.fingerprints.has(q.fingerprint)) return false;
-    if (exclude.quotes.has(normalize(q.sourceQuote))) return false;
+  const usedQuotes = new Set<string>();
+  /** Returns null when accepted, or the reason it was skipped. */
+  const accept = (q: QuizQuestion): string | null => {
+    const quote = normalize(q.sourceQuote);
+    if (seen.has(q.fingerprint)) return "duplicate question";
+    if (exclude.fingerprints.has(q.fingerprint) || exclude.quotes.has(quote)) return "guest already answered this rule correctly";
+    if (usedQuotes.has(quote)) return "same source quote as another question";
+    if (q.type === "multiple" && accepted.filter((a) => a.type === "multiple").length >= MAX_MULTIPLE) return `more than ${MAX_MULTIPLE} multiple-answer questions`;
     seen.add(q.fingerprint);
+    usedQuotes.add(quote);
     accepted.push(q);
-    return true;
+    return null;
   };
 
   for (const provider of args.providers) {
@@ -64,7 +72,7 @@ export async function generateQuiz(args: GenerateArgs): Promise<GenerationResult
           candidates: count + 3, // ask for spares: some will fail validation
           avoid: exclude.prompts,
         }),
-        { timeoutMs: args.timeoutMs, purpose: "generate-quiz", log: args.log },
+        { timeoutMs: args.timeoutMs, purpose: "generate-quiz", log: args.log, complete: { jsonSchema: QUIZ_JSON_SCHEMA } },
       );
     } catch (err) {
       rejected.push({ reason: `provider ${provider.name} failed: ${(err as Error).message}` });
@@ -84,11 +92,12 @@ export async function generateQuiz(args: GenerateArgs): Promise<GenerationResult
       if (accepted.length >= count) break;
       const outcome = validateCandidate(candidate, args.rules);
       if (!outcome.ok) {
-        rejected.push({ reason: outcome.reason, prompt: outcome.prompt });
+        rejected.push({ reason: outcome.reason, prompt: outcome.prompt, quote: outcome.quote });
         continue;
       }
-      if (accept(outcome.question)) used = true;
-      else rejected.push({ reason: "duplicate or already answered correctly", prompt: outcome.question.prompt });
+      const skipped = accept(outcome.question);
+      if (skipped === null) used = true;
+      else rejected.push({ reason: skipped, prompt: outcome.question.prompt });
     }
     if (used) generators.push(provider.name);
   }
@@ -105,7 +114,7 @@ export async function generateQuiz(args: GenerateArgs): Promise<GenerationResult
     let used = false;
     for (const q of fill) {
       if (accepted.length >= count) break;
-      if (accept(q)) used = true;
+      if (accept(q) === null) used = true;
     }
     if (used) generators.push("deterministic");
   }
