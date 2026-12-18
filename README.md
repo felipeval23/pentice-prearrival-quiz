@@ -250,7 +250,10 @@ and ran them against the real model.
 
 ## TIME SPENT
 
-_To be completed by the author before submission._
+About 3 hours in total:
+
+- **~1.5 h building and testing with the AI assistant:** planning and prioritizing, code, 94 tests, runs against the real model with both buildings, the UI, the judge and the hardening fixes. The commit history (20:21 to 21:09 UTC) covers the end of each stage, not its start: the first six commits were made together once the core worked.
+- **~1.5 h on my own:** reading the brief and the house rules, running the app locally with both buildings, and reviewing the code until I could explain every decision in this README.
 
 ---
 
