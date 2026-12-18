@@ -15,7 +15,7 @@ Switching buildings is a change of `HOUSE_RULES_URL`, nothing else.
 
 ## HOW TO RUN
 
-Requires Node.js 22.13 or newer. There are no native modules, so `npm install` needs no compiler on Windows, macOS or Linux. Node 22 prints `ExperimentalWarning: SQLite is an experimental feature` once at startup; it is expected.
+Requires Node.js 22.13 or newer. There are no native modules, so `npm install` needs no compiler on Windows, macOS or Linux. Node prints `ExperimentalWarning: SQLite is an experimental feature` once at startup (seen on Node 22 and 24); it is expected.
 
 ```bash
 npm install
@@ -243,6 +243,10 @@ and ran them against the real model.
 - The deterministic fallback offered "15 kg" as a distractor for "48 hours" (seen in real output).
 - Returning the latest result from `POST /attempts` improved the UX but widened what a booking
   reference exposes without guest auth; documented as the first item of NOT BUILT.
+- The first run on my own machine (Windows, Node 24) failed at `npm install`: `better-sqlite3`
+  had no prebuilt binary and tried to compile with Visual Studio C++ tools. Everything had passed
+  in the assistant's Linux environment. A reviewer could hit the same wall, so the storage layer
+  moved to Node's built-in `node:sqlite` (no native modules); the 94 tests then passed on Windows.
 
 **How I checked it**
 - Ran the full flow in the UI and with the HTTP calls, read the scoring, validation, generator,
