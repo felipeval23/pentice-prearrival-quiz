@@ -20,7 +20,7 @@ Requires Node.js 22.13 or newer. There are no native modules, so `npm install` n
 ```bash
 npm install
 cp .env.example .env        # set HOUSE_RULES_URL, OPS_API_KEY and (optionally) LLM_API_KEY
-npm test                    # 94 tests, no network, no API key needed
+npm test                    # 96 tests, no network, no API key needed
 npm run dev                 # http://localhost:3000
 ```
 
@@ -227,7 +227,7 @@ and ran them against the real model.
   (single-flight generation, last-known rules when the URL is down, rate limits).
 
 **What the AI did**
-- Wrote the code and 94 tests, ran them, and tested the agent against Groq with both buildings.
+- Wrote the code and 96 tests, ran them, and tested the agent against Groq with both buildings.
 
 **What real model output changed** (each case is now a test, see "What real model output taught us")
 - The planned model had been retired; the replacement returned empty JSON until structured
@@ -247,6 +247,8 @@ and ran them against the real model.
   had no prebuilt binary and tried to compile with Visual Studio C++ tools. Everything had passed
   in the assistant's Linux environment. A reviewer could hit the same wall, so the storage layer
   moved to Node's built-in `node:sqlite` (no native modules); the 94 tests then passed on Windows.
+  The same run showed that copying `.env.example` as is failed at boot (an empty
+  `LLM_FALLBACK_BASE_URL=` was read as an invalid URL); empty values now mean "not set", with a test.
 
 **How I checked it**
 - Ran the full flow in the UI and with the HTTP calls, read the scoring, validation, generator,

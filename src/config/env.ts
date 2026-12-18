@@ -38,13 +38,15 @@ const EnvSchema = z.object({
   PASS_THRESHOLD_PERCENT: z.coerce.number().min(0).max(100).default(75),
 
   /** Shared secret for front-desk / operations endpoints. PoC level auth, see README. */
-  OPS_API_KEY: z.string().min(8),
+  OPS_API_KEY: z.string({ error: "required, set it in .env (at least 8 characters)" }).min(8),
 });
 
 export type Env = z.infer<typeof EnvSchema>;
 
 export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
-  const parsed = EnvSchema.safeParse(source);
+  // A line like `LLM_FALLBACK_BASE_URL=` in .env means "not set", not "set to an empty string".
+  const cleaned = Object.fromEntries(Object.entries(source).filter(([, v]) => v !== undefined && v.trim() !== ""));
+  const parsed = EnvSchema.safeParse(cleaned);
   if (!parsed.success) {
     const issues = parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ");
     throw new Error(`Invalid configuration: ${issues}`);
