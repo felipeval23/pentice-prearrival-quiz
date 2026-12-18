@@ -1,0 +1,46 @@
+import { z } from "zod";
+
+/**
+ * All runtime configuration comes from environment variables, validated once at boot.
+ * Secrets are only ever read here; .env.example lists their names, never their values.
+ */
+const EnvSchema = z.object({
+  PORT: z.coerce.number().int().positive().default(3000),
+  HOST: z.string().default("0.0.0.0"),
+  DATABASE_PATH: z.string().default("./data/quiz.db"),
+
+  /** The building's house-rules Markdown. Swapping buildings is a config change, not a code change. */
+  HOUSE_RULES_URL: z.url(),
+  SOURCE_FETCH_TIMEOUT_MS: z.coerce.number().int().positive().default(5000),
+  SOURCE_MAX_BYTES: z.coerce.number().int().positive().default(200_000),
+
+  /** Primary LLM: any OpenAI-compatible chat completions endpoint (Groq by default). */
+  LLM_BASE_URL: z.url().default("https://api.groq.com/openai/v1"),
+  LLM_MODEL: z.string().default("llama-3.3-70b-versatile"),
+  LLM_API_KEY: z.string().optional(),
+
+  /** Optional second provider tried when the primary fails or times out (OpenRouter, for example). */
+  LLM_FALLBACK_BASE_URL: z.url().optional(),
+  LLM_FALLBACK_MODEL: z.string().optional(),
+  LLM_FALLBACK_API_KEY: z.string().optional(),
+
+  LLM_TIMEOUT_MS: z.coerce.number().int().positive().default(20_000),
+
+  QUIZ_DEFAULT_STRATEGY: z.enum(["by-section", "by-risk", "by-past-mistakes"]).default("by-section"),
+  QUIZ_QUESTION_COUNT: z.coerce.number().int().min(5).max(8).default(6),
+  PASS_THRESHOLD_PERCENT: z.coerce.number().min(0).max(100).default(75),
+
+  /** Shared secret for front-desk / operations endpoints. PoC level auth, see README. */
+  OPS_API_KEY: z.string().min(8),
+});
+
+export type Env = z.infer<typeof EnvSchema>;
+
+export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
+  const parsed = EnvSchema.safeParse(source);
+  if (!parsed.success) {
+    const issues = parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ");
+    throw new Error(`Invalid configuration: ${issues}`);
+  }
+  return parsed.data;
+}
