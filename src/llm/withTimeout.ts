@@ -22,8 +22,8 @@ export async function callWithTimeout(
         controller.signal.addEventListener("abort", () => reject(controller.signal.reason), { once: true }),
       ),
     ]);
-    opts.log?.({ provider: provider.name, purpose: opts.purpose, latencyMs: Date.now() - started, ok: true, promptChars, responseChars: out.length });
-    return out;
+    opts.log?.({ provider: provider.name, purpose: opts.purpose, latencyMs: Date.now() - started, ok: true, promptChars, responseChars: out.text.length, usage: out.usage });
+    return out.text;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     opts.log?.({ provider: provider.name, purpose: opts.purpose, latencyMs: Date.now() - started, ok: false, error: message, promptChars, responseChars: 0 });

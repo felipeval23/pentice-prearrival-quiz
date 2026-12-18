@@ -68,10 +68,10 @@ curl -s $B/ops/llm-calls                -H "x-ops-key: $K"
 | POST | `/attempts/:id/submit` | guest | Score and freeze. Idempotent |
 | POST | `/attempts/:id/retake` | guest | New attempt on a new personalized quiz (if failed, max 3 attempts) |
 | POST | `/ops/quizzes` | ops | Generate and freeze a shared quiz for the current rules |
-| GET | `/ops/quizzes/:id` | ops | Full quiz: answers, weights, source quotes, rejected LLM candidates |
+| GET | `/ops/quizzes/:id` | ops | Full quiz: answers, weights, source quotes, rejected LLM candidates, LLM calls with tokens and latency |
 | GET | `/ops/attempts` | front desk | Results, newest first, with missed sections |
 | GET | `/ops/most-missed` | ops | Most missed questions (current shared quiz) and sections (all time) |
-| GET | `/ops/llm-calls` | ops | Last LLM calls: provider, latency, ok, error |
+| GET | `/ops/llm-calls` | ops | Last LLM calls: quiz, provider, latency, tokens, ok, error |
 
 ---
 
@@ -134,7 +134,7 @@ The LLM writes questions; code decides everything else: which sections, what is 
 | `questions` | Prompt, 4 options, correct indices, type, weight, section, source quote, risk | Never |
 | `attempts` | One guest taking one quiz once. Holds final score, passed, missed questions | Until submitted, then never |
 | `answers` | Guest selection per question, score set at submit | Until submitted, then never |
-| `llm_calls` | Every LLM call: provider, latency, ok, error, sizes | Append only |
+| `llm_calls` | Every LLM call, linked to its quiz: provider, latency, tokens, ok, error | Append only |
 
 Immutability is enforced by SQLite triggers, not only by the API: an `UPDATE` on a question or a submitted attempt fails even from a SQL console.
 
@@ -176,7 +176,7 @@ Chosen on purpose, in this order of what to build next:
 1. **Guest authentication.** The attempt id (UUID v4) works as a capability link sent to the guest. Production needs a signed link per booking.
 2. **Front desk auth.** One shared `OPS_API_KEY`. Production needs real users and roles.
 3. **Multi-building.** One URL per instance. Next step: a `buildings` table mapping building id to URL.
-4. **LLM observability platform.** Every call is logged in `llm_calls` (provider, latency, success, error, sizes) and every rejected candidate is stored with the quiz, but there is no Langfuse/tracing UI.
+4. **LLM observability platform.** Every call is logged in `llm_calls`, linked to the quiz it generated, with provider, latency, tokens, success and error; every rejected candidate is stored with its reason and claimed quote; `GET /ops/quizzes/:id` shows both. There is no Langfuse/tracing UI, no prompt/response bodies stored, and no alerting. Measured on Groq's free tier: one quiz ≈ 3.1k tokens and ≈ 4.5 s, so the 8k tokens/minute limit allows about 2 quizzes a minute; quizzes are generated once per rules version, not per guest, which is why that is enough.
 5. **Second LLM check.** Grounding is a verbatim quote, a fact check on correct options and a fact check on wrong options. It catches invented rules, wrong numbers and true distractors that carry a number, but not a true distractor without numbers (for example "Cats are allowed" in a building that allows them). A second "judge" call per question would catch more, at the cost of latency and free-tier quota (8k tokens per minute on Groq).
 6. **Web UI.** The flow is documented as HTTP calls.
 7. **Postgres, migrations, rate limiting, metrics.** SQLite with a schema file is enough for the exercise.

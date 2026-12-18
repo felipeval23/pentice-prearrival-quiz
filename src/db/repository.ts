@@ -94,8 +94,8 @@ export class Repository {
   }
 
   /** Stores a generated quiz and its questions atomically. Weights are computed and frozen here. */
-  saveQuiz(sourceId: number, result: GenerationResult, guestId: string | null): string {
-    const quizId = randomUUID();
+  /** quizId is chosen before generation so the LLM calls made for it can be logged against it. */
+  saveQuiz(sourceId: number, result: GenerationResult, guestId: string | null, quizId: string = randomUUID()): string {
     const insertQuiz = this.db.prepare(
       `INSERT INTO quizzes (id, source_id, guest_id, strategy, generators, prompt_version, rejected, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     );
@@ -243,10 +243,20 @@ export class Repository {
       .all(url) as any[];
   }
 
-  logLlmCall(r: LlmCallRecord): void {
+  logLlmCall(r: LlmCallRecord, quizId: string | null = null): void {
     this.db
-      .prepare(`INSERT INTO llm_calls (provider, purpose, latency_ms, ok, error, prompt_chars, response_chars, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(r.provider, r.purpose, r.latencyMs, r.ok ? 1 : 0, r.error ?? null, r.promptChars, r.responseChars, now());
+      .prepare(
+        `INSERT INTO llm_calls (quiz_id, provider, purpose, latency_ms, ok, error, prompt_chars, response_chars, prompt_tokens, completion_tokens, total_tokens, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(quizId, r.provider, r.purpose, r.latencyMs, r.ok ? 1 : 0, r.error ?? null, r.promptChars, r.responseChars,
+        r.usage?.promptTokens ?? null, r.usage?.completionTokens ?? null, r.usage?.totalTokens ?? null, now());
+  }
+
+  llmCallsForQuiz(quizId: string) {
+    return this.db
+      .prepare(`SELECT provider, ok, latency_ms AS latencyMs, error, prompt_tokens AS promptTokens, completion_tokens AS completionTokens, total_tokens AS totalTokens, created_at AS createdAt FROM llm_calls WHERE quiz_id = ? ORDER BY id`)
+      .all(quizId) as { provider: string; ok: number; latencyMs: number; error: string | null; promptTokens: number | null; completionTokens: number | null; totalTokens: number | null; createdAt: string }[];
   }
 
   recentLlmCalls(limit: number) {

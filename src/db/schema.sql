@@ -72,8 +72,10 @@ CREATE TABLE IF NOT EXISTS answers (
   PRIMARY KEY (attempt_id, question_id)
 );
 
+-- One row per LLM call, linked to the quiz it was made for (observability).
 CREATE TABLE IF NOT EXISTS llm_calls (
   id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  quiz_id         TEXT,           -- the quiz this call was generating (calls happen before the quiz row exists)
   provider        TEXT NOT NULL,
   purpose         TEXT NOT NULL,
   latency_ms      INTEGER NOT NULL,
@@ -81,8 +83,12 @@ CREATE TABLE IF NOT EXISTS llm_calls (
   error           TEXT,
   prompt_chars    INTEGER NOT NULL,
   response_chars  INTEGER NOT NULL,
+  prompt_tokens      INTEGER,     -- as reported by the provider, NULL if not reported or the call failed
+  completion_tokens  INTEGER,
+  total_tokens       INTEGER,
   created_at      TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_llm_calls_quiz ON llm_calls(quiz_id);
 
 -- Immutability rules ---------------------------------------------------------
 CREATE TRIGGER IF NOT EXISTS sources_immutable BEFORE UPDATE ON sources

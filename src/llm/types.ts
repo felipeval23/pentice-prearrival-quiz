@@ -11,11 +11,23 @@ export interface CompleteOptions {
   jsonSchema?: { name: string; schema: Record<string, unknown> };
 }
 
+export interface TokenUsage {
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+}
+
+export interface LlmCompletion {
+  text: string;
+  /** As reported by the provider; absent when it does not report usage. */
+  usage?: TokenUsage;
+}
+
 export interface LlmProvider {
   /** Human-readable id stored with every generated quiz, e.g. "groq:llama-3.3-70b-versatile". */
   readonly name: string;
-  /** Returns the raw text of the model answer. Must honour the AbortSignal. */
-  complete(messages: ChatMessage[], signal: AbortSignal, opts?: CompleteOptions): Promise<string>;
+  /** Returns the raw text of the model answer and its token usage. Must honour the AbortSignal. */
+  complete(messages: ChatMessage[], signal: AbortSignal, opts?: CompleteOptions): Promise<LlmCompletion>;
 }
 
 export interface LlmCallRecord {
@@ -26,6 +38,7 @@ export interface LlmCallRecord {
   error?: string;
   promptChars: number;
   responseChars: number;
+  usage?: TokenUsage;
 }
 
 export type LlmCallLogger = (record: LlmCallRecord) => void;

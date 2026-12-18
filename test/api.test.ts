@@ -181,10 +181,20 @@ describe("operations endpoints", () => {
     expect(r.json()).toMatchObject({ error: "source_unavailable" });
   });
 
-  it("logs every LLM call", async () => {
+  it("logs every LLM call against its quiz, with tokens and latency", async () => {
     const { app } = setup(URLS.harbor, [new FakeProvider("fake:slow", ["hang"]), new FakeProvider("fake:good", [harborLlmOutput()])]);
-    await app.inject({ method: "POST", url: "/ops/quizzes", headers: OPS });
-    const calls = (await app.inject({ method: "GET", url: "/ops/llm-calls", headers: OPS })).json() as { provider: string; ok: number }[];
+    const quiz = (await app.inject({ method: "POST", url: "/ops/quizzes", headers: OPS })).json() as {
+      quizId: string;
+      llm: { calls: number; failedCalls: number; totalTokens: number; detail: { provider: string; ok: number; totalTokens: number | null; error: string | null }[] };
+    };
+    expect(quiz.llm).toMatchObject({ calls: 2, failedCalls: 1 });
+    expect(quiz.llm.totalTokens).toBeGreaterThan(0);
+    expect(quiz.llm.detail[0]).toMatchObject({ provider: "fake:slow", ok: 0, totalTokens: null });
+    expect(quiz.llm.detail[0]!.error).toMatch(/timed out/);
+    expect(quiz.llm.detail[1]).toMatchObject({ provider: "fake:good", ok: 1 });
+
+    const calls = (await app.inject({ method: "GET", url: "/ops/llm-calls", headers: OPS })).json() as { provider: string; ok: number; quiz_id: string }[];
     expect(calls.map((c) => [c.provider, c.ok])).toEqual([["fake:good", 1], ["fake:slow", 0]]);
+    expect(calls.every((c) => c.quiz_id === quiz.quizId)).toBe(true);
   });
 });

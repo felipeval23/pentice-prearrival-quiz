@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
-import type { ChatMessage, LlmProvider } from "../src/llm/types.js";
+import type { ChatMessage, LlmCompletion, LlmProvider } from "../src/llm/types.js";
 
 export const HARBOR = readFileSync(join(here, "../rules/house-rules-harbor-lofts.md"), "utf8");
 export const PINE = readFileSync(join(here, "../rules/house-rules-pine-court.md"), "utf8");
@@ -15,14 +15,17 @@ export class FakeProvider implements LlmProvider {
     readonly name: string,
     private readonly outputs: (string | Error | "hang")[],
   ) {}
-  async complete(messages: ChatMessage[], signal: AbortSignal): Promise<string> {
+  async complete(messages: ChatMessage[], signal: AbortSignal): Promise<LlmCompletion> {
     this.calls.push(messages);
     const next = this.outputs.shift() ?? new Error("no scripted output left");
     if (next === "hang") {
-      return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
+      return new Promise<LlmCompletion>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
     }
     if (next instanceof Error) throw next;
-    return next;
+    // Fake usage: one token per 4 characters, like a rough tokenizer.
+    const promptTokens = Math.ceil(messages.reduce((n, m) => n + m.content.length, 0) / 4);
+    const completionTokens = Math.ceil(next.length / 4);
+    return { text: next, usage: { promptTokens, completionTokens, totalTokens: promptTokens + completionTokens } };
   }
 }
 

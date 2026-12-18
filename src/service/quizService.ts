@@ -1,4 +1,5 @@
 import type { Repository, StoredAttempt, StoredQuestion, MissedQuestion } from "../db/repository.js";
+import { randomUUID } from "node:crypto";
 import type { LlmProvider } from "../llm/types.js";
 import { fetchSource } from "../source/fetchSource.js";
 import { normalize, parseRules } from "../source/markdown.js";
@@ -51,11 +52,12 @@ export class QuizService {
   async createSharedQuiz(strategy: Strategy = this.cfg.defaultStrategy) {
     const { sourceId, markdown, rules } = await this.loadSource();
     const missRates = strategy === "by-past-mistakes" ? this.missRatesBySection() : undefined;
+    const quizId = randomUUID();
     const result = await generateQuiz({
       markdown, rules, strategy, count: this.cfg.questionCount, providers: this.providers,
-      timeoutMs: this.cfg.llmTimeoutMs, missRates, log: (r) => this.repo.logLlmCall(r),
+      timeoutMs: this.cfg.llmTimeoutMs, missRates, log: (r) => this.repo.logLlmCall(r, quizId),
     });
-    const quizId = this.repo.saveQuiz(sourceId, result, null);
+    this.repo.saveQuiz(sourceId, result, null, quizId);
     return this.quizReport(quizId);
   }
 
@@ -139,6 +141,7 @@ export class QuizService {
 
     const known = this.repo.correctlyAnswered(previous.guestId);
     const { sourceId, markdown, rules } = await this.loadSource();
+    const quizId = randomUUID();
     const result = await generateQuiz({
       markdown, rules, strategy: "by-past-mistakes", count: this.cfg.questionCount, providers: this.providers,
       timeoutMs: this.cfg.llmTimeoutMs, missRates: this.guestMissRates(history),
@@ -147,9 +150,9 @@ export class QuizService {
         quotes: new Set(known.map((k) => normalize(k.sourceQuote))),
         prompts: known.map((k) => k.prompt),
       },
-      log: (r) => this.repo.logLlmCall(r),
+      log: (r) => this.repo.logLlmCall(r, quizId),
     });
-    const quizId = this.repo.saveQuiz(sourceId, result, previous.guestId);
+    this.repo.saveQuiz(sourceId, result, previous.guestId, quizId);
     return (await this.createAttemptSafely(quizId, previous.guestId)).view;
   }
 
@@ -159,6 +162,7 @@ export class QuizService {
     const quiz = this.repo.getQuiz(quizId);
     if (!quiz) throw notFound("quiz");
     const source = this.repo.getSourceForQuiz(quizId);
+    const calls = this.repo.llmCallsForQuiz(quizId);
     return {
       quizId: quiz.id,
       building: source.building,
@@ -173,6 +177,13 @@ export class QuizService {
         correct: q.correct, type: q.type, section: q.sectionTitle, risk: q.risk, origin: q.origin, sourceQuote: q.sourceQuote,
       })),
       rejectedCandidates: quiz.rejected,
+      llm: {
+        calls: calls.length,
+        failedCalls: calls.filter((c) => !c.ok).length,
+        totalTokens: calls.reduce((n, c) => n + (c.totalTokens ?? 0), 0),
+        totalLatencyMs: calls.reduce((n, c) => n + c.latencyMs, 0),
+        detail: calls,
+      },
     };
   }
 

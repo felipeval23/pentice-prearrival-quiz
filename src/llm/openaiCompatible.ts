@@ -1,4 +1,4 @@
-import type { ChatMessage, CompleteOptions, LlmProvider, ResponseFormat } from "./types.js";
+import type { ChatMessage, CompleteOptions, LlmCompletion, LlmProvider, ResponseFormat } from "./types.js";
 
 /**
  * Talks to any OpenAI-compatible /chat/completions endpoint (Groq, OpenRouter, a local Ollama, ...).
@@ -23,7 +23,7 @@ export class OpenAiCompatibleProvider implements LlmProvider {
     return undefined;
   }
 
-  async complete(messages: ChatMessage[], signal: AbortSignal, opts?: CompleteOptions): Promise<string> {
+  async complete(messages: ChatMessage[], signal: AbortSignal, opts?: CompleteOptions): Promise<LlmCompletion> {
     const res = await this.fetchImpl(`${this.cfg.baseUrl.replace(/\/$/, "")}/chat/completions`, {
       method: "POST",
       signal,
@@ -45,9 +45,17 @@ export class OpenAiCompatibleProvider implements LlmProvider {
       const detail = (await res.text()).slice(0, 300);
       throw new Error(`LLM HTTP ${res.status}: ${detail}`);
     }
-    const data = (await res.json()) as { choices?: { message?: { content?: string } }[] };
+    const data = (await res.json()) as {
+      choices?: { message?: { content?: string } }[];
+      usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
+    };
     const content = data.choices?.[0]?.message?.content;
     if (typeof content !== "string" || content.length === 0) throw new Error("LLM returned an empty message");
-    return content;
+    const u = data.usage;
+    const usage =
+      u && typeof u.total_tokens === "number"
+        ? { promptTokens: u.prompt_tokens ?? 0, completionTokens: u.completion_tokens ?? 0, totalTokens: u.total_tokens }
+        : undefined;
+    return { text: content, usage };
   }
 }
