@@ -1,6 +1,6 @@
 import { callWithTimeout } from "../llm/withTimeout.js";
 import type { LlmCallLogger, LlmProvider } from "../llm/types.js";
-import { normalize, type ParsedRules } from "../source/markdown.js";
+import { normalize, splitSentences, type ParsedRules } from "../source/markdown.js";
 import { deterministicQuestions } from "./deterministic.js";
 import { extractJson, LlmEnvelopeSchema, QUIZ_JSON_SCHEMA } from "./llmSchema.js";
 import { judgeQuestions } from "./judge.js";
@@ -55,15 +55,20 @@ export async function generateQuiz(args: GenerateArgs): Promise<GenerationResult
   const seen = new Set<string>();
 
   const usedQuotes = new Set<string>();
+  const usedSentences = new Set<string>();
   /** Returns null when accepted, or the reason it was skipped. */
   const accept = (q: QuizQuestion): string | null => {
     const quote = normalize(q.sourceQuote);
     if (seen.has(q.fingerprint)) return "duplicate question";
     if (exclude.fingerprints.has(q.fingerprint) || exclude.quotes.has(quote)) return "guest already answered this rule correctly";
     if (usedQuotes.has(quote)) return "same source quote as another question";
+    // Overlapping quotes test the same rule twice (seen: one quote, then a two-sentence quote containing it).
+    const sentences = splitSentences(q.sourceQuote).map(normalize);
+    if (sentences.some((x) => usedSentences.has(x))) return "same rule as another question (overlapping quote)";
     if (q.type === "multiple" && accepted.filter((a) => a.type === "multiple").length >= MAX_MULTIPLE) return `more than ${MAX_MULTIPLE} multiple-answer questions`;
     seen.add(q.fingerprint);
     usedQuotes.add(quote);
+    for (const x of sentences) usedSentences.add(x);
     accepted.push(q);
     return null;
   };

@@ -115,10 +115,14 @@ export function validateCandidate(raw: unknown, rules: ParsedRules): ValidationO
   const section = sectionForQuote(rules, normQuote) ?? rules.sections[0];
   if (!section) return { ok: false, reason: "document has no sections", prompt };
 
+  // The model sometimes writes "(select all that apply)" on a question with one correct option;
+  // the UI already says "Choose one" or "Choose all that apply", so a contradicting hint is removed.
+  const shownPrompt = correct.length > 1 ? prompt : prompt.replace(/\s*\(?\b(?:select|choose|check|pick) all that apply\b\)?\.?/i, "").trim();
+
   return {
     ok: true,
     question: {
-      prompt,
+      prompt: shownPrompt,
       options: options as [string, string, string, string],
       correct,
       type: correct.length > 1 ? "multiple" : "single",

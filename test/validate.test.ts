@@ -7,6 +7,16 @@ const harbor = parseRules(HARBOR);
 const pine = parseRules(PINE);
 
 describe("validateCandidate", () => {
+  it("removes a 'select all that apply' hint from a question with one correct option", () => {
+    // Real run: "Which of these statements about the gym are true? (select all that apply)" with one correct option.
+    const r = validateCandidate(
+      candidate("Which of these statements about the gym are true? (select all that apply)", ["Open from 6:00 AM to 11:00 PM", "Requires a separate gym key", "Located on the second floor", "Closed on weekends"], [0], "The gym on the ground floor is open **6:00 AM to 11:00 PM** with your door code."),
+      harbor,
+    );
+    expect(r.ok && r.question.prompt).toBe("Which of these statements about the gym are true?");
+    expect(r.ok && r.question.type).toBe("single");
+  });
+
   it("accepts a grounded single-answer question and derives section and risk from the quote", () => {
     const r = validateCandidate(candidate("How much is the security deposit?", ["$100", "$250", "$300", "$500"], [1], "A **$250 security deposit** is held on your card at check-in"), harbor);
     expect(r.ok).toBe(true);

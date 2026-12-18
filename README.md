@@ -20,7 +20,7 @@ Requires Node.js 22.13 or newer. There are no native modules, so `npm install` n
 ```bash
 npm install
 cp .env.example .env        # set HOUSE_RULES_URL, OPS_API_KEY and (optionally) LLM_API_KEY
-npm test                    # 98 tests, no network, no API key needed
+npm test                    # 100 tests, no network, no API key needed
 npm run dev                 # http://localhost:3000
 ```
 
@@ -134,6 +134,8 @@ The LLM writes questions; code decides everything else: which sections, what is 
 | HTTP 429 on the free tier (8k tokens/minute) on the second quiz in a row | Already covered: next provider, then deterministic fallback |
 | "Which animals are prohibited?" keyed to "Cats" only, when the rules say "cats and other animals" (so "Birds" is true too). No number, so the fact check cannot see it | LLM judge, blind to the key, per option; on that exact question the real judge answered `"Birds" is also true` |
 | After the prompt said "1 or 2 questions with more than one correct option", 0 of 11 candidates had more than one, in several runs; and a multiple-answer question written last was cut with the spares | Prompt asks for exactly 2 and for rules that list several items; spare trimming keeps the multiple-answer questions that passed every check. In 3 real runs after the change: 1, 1 and 0 survived (the third run's two were wrong and the judge dropped them) |
+| Two questions on the same rule: one quoted "Glass and cardboard go to the blue bins...", the next quoted the sentence before plus that same one | A question is dropped when its quote shares a sentence with an accepted question's quote |
+| "Which of these statements about the gym are true? (select all that apply)" with one correct option, while the UI said "Choose one" | The hint is removed from single-answer questions |
 | The fact check rejected "One complaint ends stay" as true, because "two complaints in one stay" contains "1" | Known false positive, left as is: it errs on the safe side (drops a good question, never punishes a guest) |
 
 ### Scoring (`src/scoring/score.ts`, tested in `test/scoring.test.ts`)
@@ -229,7 +231,7 @@ and ran them against the real model.
   (single-flight generation, last-known rules when the URL is down, rate limits).
 
 **What the AI did**
-- Wrote the code and 98 tests, ran them, and tested the agent against Groq with both buildings.
+- Wrote the code and 100 tests, ran them, and tested the agent against Groq with both buildings.
 
 **What real model output changed** (each case is now a test, see "What real model output taught us")
 - The planned model had been retired; the replacement returned empty JSON until structured
@@ -262,7 +264,7 @@ and ran them against the real model.
 
 About 3 hours in total:
 
-- **~1.5 h building and testing with the AI assistant:** planning and prioritizing, code, 98 tests, runs against the real model with both buildings, the UI, the judge and the hardening fixes. The commit history (20:21 to 21:09 UTC) covers the end of each stage, not its start: the first six commits were made together once the core worked.
+- **~1.5 h building and testing with the AI assistant:** planning and prioritizing, code, 100 tests, runs against the real model with both buildings, the UI, the judge and the hardening fixes. The commit history (20:21 to 21:09 UTC) covers the end of each stage, not its start: the first six commits were made together once the core worked.
 - **~1.5 h on my own:** reading the brief and the house rules, running the app locally with both buildings, and reviewing the code until I could explain every decision in this README.
 
 ---

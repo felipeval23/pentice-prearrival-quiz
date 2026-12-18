@@ -128,6 +128,19 @@ describe("generateQuiz (the agent)", () => {
     expect(r.questions.filter((q) => q.type === "multiple")).toHaveLength(1);
   });
 
+  it("does not ask the same rule twice through overlapping quotes", async () => {
+    // Real run: Q3 quoted "Glass and cardboard go to the blue bins...", Q4 quoted the sentence before plus that same one.
+    const glass = "Glass and cardboard go to the blue bins on level B1, never in the chute.";
+    const out = JSON.parse(harborLlmOutput());
+    out.questions.unshift(
+      { section: "x", question: "Where do glass and cardboard go?", options: ["Floor chute", "Blue bins on level B1", "Hallway cans", "Lobby"], correct_indices: [1], source_quote: glass },
+      { section: "x", question: "Which items are prohibited from the floor chute?", options: ["Paper", "Glass", "Cardboard", "Plastic bottles"], correct_indices: [1, 2], source_quote: `Trash goes down the chute on each floor. ${glass}` },
+    );
+    const r = await generateQuiz({ ...base, providers: [new FakeProvider("fake", [JSON.stringify(out)])], judge: false });
+    expect(r.questions.filter((q) => q.sourceQuote.includes("blue bins"))).toHaveLength(1);
+    expect(r.rejected.map((x) => x.reason)).toContain("same rule as another question (overlapping quote)");
+  });
+
   it("asks the LLM for exactly 2 multiple-answer questions", () => {
     const [system, user] = buildGenerationPrompt({ rules: harbor, markdown: HARBOR, targets: harbor.sections.slice(0, 6), candidates: 8, avoid: [] });
     expect(system!.content).toMatch(/EXACTLY 2 questions must be multiple-answer/);
