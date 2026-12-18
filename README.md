@@ -18,13 +18,15 @@ Switching buildings is a change of `HOUSE_RULES_URL`, nothing else.
 ```bash
 npm install
 cp .env.example .env        # set HOUSE_RULES_URL, OPS_API_KEY and (optionally) LLM_API_KEY
-npm test                    # 71 tests, no network, no API key needed
+npm test                    # 77 tests, no network, no API key needed
 npm run dev                 # http://localhost:3000
 ```
 
 Production build: `npm run build && npm start`.
 
-Without `LLM_API_KEY` the app still works: it uses the deterministic generator (see "What happens when the LLM fails"). With a free Groq key (`https://console.groq.com`) it generates questions with `llama-3.3-70b-versatile`.
+Without `LLM_API_KEY` the app still works: it uses the deterministic generator (see "The agent" below). With a free Groq key (`https://console.groq.com`) it generates questions with `openai/gpt-oss-120b` using strict JSON Schema structured output and `LLM_REASONING_EFFORT=low` (with the default effort this reasoning model can spend its whole output budget thinking and return no JSON; found while testing).
+
+Behind an HTTP proxy, run Node with `NODE_USE_ENV_PROXY=1` (Node ≥ 22.21), because Node's built-in `fetch` ignores `HTTPS_PROXY` otherwise.
 
 Generate and print one quiz from the terminal, with its audit trail:
 
@@ -89,8 +91,10 @@ HOUSE_RULES_URL ──fetch (5 s timeout, 200 KB cap)──► Markdown ──�
         ▼
  extract JSON ► validate EACH candidate on its own:
    shape (4 distinct options, 1 to 3 correct) · no "all/none of the above"
-   source_quote must exist verbatim in the rules (after normalization)
+   source_quote must exist verbatim in the rules (after normalization; each sentence if several)
    every number / time / amount in a correct option must appear in that quote
+   no wrong option may be a fact stated in the rules (would punish a guest who knows them)
+   at most 2 multiple-answer questions · one question per source quote
         │
         ▼
  short of questions? deterministic generator fills the gap (grounded by construction)
@@ -100,6 +104,17 @@ HOUSE_RULES_URL ──fetch (5 s timeout, 200 KB cap)──► Markdown ──�
 ```
 
 The LLM writes questions; code decides everything else: which sections, what is "high risk", whether a question is supported, the order, the weights and the score.
+
+**What real model output taught us** (each case is now a test with the model's actual text):
+
+| Seen in real `gpt-oss-120b` output | Rule added |
+|---|---|
+| Empty answer with `json_object` mode | Strict JSON Schema output + `reasoning_effort=low` |
+| 4 of 5 questions were multiple-answer, two used the same quote | Cap of 2 multiple-answer questions, one question per quote |
+| "Damage photos are sent within 48 hours" offered as a WRONG option (it is true) | Wrong options are checked against the facts of the rules |
+| Quote stitched from two true sentences of different paragraphs, rejected | Composite quotes accepted only if every sentence is verbatim |
+| Quote said "two hours", option said "2 hours", rejected | Number words compared as digits |
+| HTTP 429 on the free tier (8k tokens/minute) on the second quiz in a row | Already covered: next provider, then deterministic fallback |
 
 ### Scoring (`src/scoring/score.ts`, tested in `test/scoring.test.ts`)
 
@@ -134,7 +149,7 @@ Immutability is enforced by SQLite triggers, not only by the API: an `UPDATE` on
 
 **The five decisions the brief asks for:**
 
-1. **Unsupported question:** every LLM question must quote the rules verbatim and the quote must contain the facts of the correct answer; if not, it is dropped and logged with its reason in the quiz's `rejected` list, and the deterministic generator fills the gap, so the guest never sees it.
+1. **Unsupported question:** every LLM question must quote the rules verbatim, the quote must contain the facts of the correct answer and no wrong option may be a true fact; if any check fails the question is dropped and logged with its reason and claimed quote in the quiz's `rejected` list, and the deterministic generator fills the gap, so the guest never sees it.
 2. **Passed:** weighted score of at least 75% (`PASS_THRESHOLD_PERCENT`) and no question about a high-risk rule (money, towing, end of stay) scored 0; the front desk sees one line per guest in `GET /ops/attempts` with score, passed and the sections the guest missed, so they can explain those rules at check-in.
 3. **Retake:** allowed only after failing, up to 3 attempts in total; a retake is a new attempt on a new quiz that skips every rule the guest already answered fully right, and the previous attempt stays stored exactly as submitted.
 4. **Immutable once answered:** questions, options, correct answers, order and weights are frozen when the quiz is created (before any guest sees it), answers and score are frozen at submit, and the database rejects any change.
@@ -161,7 +176,7 @@ Chosen on purpose, in this order of what to build next:
 2. **Front desk auth.** One shared `OPS_API_KEY`. Production needs real users and roles.
 3. **Multi-building.** One URL per instance. Next step: a `buildings` table mapping building id to URL.
 4. **LLM observability platform.** Every call is logged in `llm_calls` (provider, latency, success, error, sizes) and every rejected candidate is stored with the quiz, but there is no Langfuse/tracing UI.
-5. **Second LLM check.** Grounding is a verbatim quote plus a fact-token check. It catches invented rules and wrong numbers, but not a distractor that is accidentally also true. A second "judge" call per question would catch more, at the cost of latency and free-tier quota.
+5. **Second LLM check.** Grounding is a verbatim quote, a fact check on correct options and a fact check on wrong options. It catches invented rules, wrong numbers and true distractors that carry a number, but not a true distractor without numbers (for example "Cats are allowed" in a building that allows them). A second "judge" call per question would catch more, at the cost of latency and free-tier quota (8k tokens per minute on Groq).
 6. **Web UI.** The flow is documented as HTTP calls.
 7. **Postgres, migrations, rate limiting, metrics.** SQLite with a schema file is enough for the exercise.
 8. **Prompt evaluation set.** Tests cover validation and fallbacks with scripted LLM outputs, not the quality of real model output.
