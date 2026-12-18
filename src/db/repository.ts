@@ -88,6 +88,21 @@ export class Repository {
     return row.id;
   }
 
+  /**
+   * Fallback when the URL cannot be fetched: the rules behind the most recent shared quiz for that URL.
+   * (Not "the newest source row": sources are immutable and deduplicated by hash, so their dates
+   * would be wrong if the rules ever went back to an earlier version.)
+   */
+  lastKnownSource(url: string): { id: number; content: string } | null {
+    const row = this.db
+      .prepare(
+        `SELECT s.id, s.content FROM quizzes z JOIN sources s ON s.id = z.source_id
+         WHERE s.url = ? AND z.guest_id IS NULL ORDER BY z.created_at DESC LIMIT 1`,
+      )
+      .get(url) as { id: number; content: string } | undefined;
+    return row ?? null;
+  }
+
   getSourceForQuiz(quizId: string): { id: number; url: string; content: string; building: string } {
     return this.db
       .prepare(`SELECT s.id, s.url, s.content, s.building FROM sources s JOIN quizzes q ON q.source_id = s.id WHERE q.id = ?`)

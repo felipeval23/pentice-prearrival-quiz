@@ -16,21 +16,21 @@ const fakeFetch = (async (input: string | URL | Request) => {
 
 const OPS = { "x-ops-key": "test-ops-key-123" };
 
-function setup(url: string, providers: LlmProvider[] = []) {
+async function setup(url: string, providers: LlmProvider[] = [], rateLimits = { global: 1000, startAttempt: 1000, retake: 1000, generate: 1000 }, fetchImpl: typeof fetch = fakeFetch) {
   const db = openDatabase(":memory:");
   const repo = new Repository(db);
   const service = new QuizService(repo, providers, {
     houseRulesUrl: url, sourceTimeoutMs: 1000, sourceMaxBytes: 200_000, llmTimeoutMs: 200,
     defaultStrategy: "by-section", questionCount: 6, passThresholdPercent: 75, maxAttempts: 3,
-  }, fakeFetch);
-  return { db, app: buildApp(service, { opsApiKey: OPS["x-ops-key"] }) };
+  }, fetchImpl);
+  return { db, service, app: await buildApp(service, { opsApiKey: OPS["x-ops-key"], rateLimits }) };
 }
 
 type View = { attemptId: string; status: string; questions: { id: string; type: string; selected: number[]; result?: { score: number; correct: number[] } }[]; result?: { percent: number; passed: boolean; canRetake: boolean } };
 
 describe("guest flow over HTTP", () => {
-  let ctx: ReturnType<typeof setup>;
-  beforeEach(() => { ctx = setup(URLS.harbor, [new FakeProvider("fake:good", [harborLlmOutput(), harborLlmOutput(), harborLlmOutput()])]); });
+  let ctx: Awaited<ReturnType<typeof setup>>;
+  beforeEach(async () => { ctx = await setup(URLS.harbor, [new FakeProvider("fake:good", [harborLlmOutput(), harborLlmOutput(), harborLlmOutput()])]); });
 
   const start = async (guestId = "BK-1001") => ctx.app.inject({ method: "POST", url: "/attempts", payload: { guestId } });
 
@@ -147,13 +147,13 @@ describe("guest flow over HTTP", () => {
 
 describe("operations endpoints", () => {
   it("require the ops key", async () => {
-    const { app } = setup(URLS.pine);
+    const { app } = await setup(URLS.pine);
     expect((await app.inject({ method: "GET", url: "/ops/most-missed" })).statusCode).toBe(401);
     expect((await app.inject({ method: "GET", url: "/ops/most-missed", headers: { "x-ops-key": "wrong-key-xxxx" } })).statusCode).toBe(401);
   });
 
   it("generate a quiz for Pine Court without an LLM, and report the most missed questions", async () => {
-    const { app } = setup(URLS.pine);
+    const { app } = await setup(URLS.pine);
     const quiz = await app.inject({ method: "POST", url: "/ops/quizzes", headers: OPS, payload: { strategy: "by-risk" } });
     expect(quiz.statusCode).toBe(201);
     const report = quiz.json() as { building: string; generators: string[]; questions: { id: string; correct: number[]; sourceQuote: string; weight: number }[] };
@@ -186,14 +186,14 @@ describe("operations endpoints", () => {
   });
 
   it("reports the source as unavailable instead of crashing", async () => {
-    const { app } = setup("https://rules.test/missing.md");
+    const { app } = await setup("https://rules.test/missing.md");
     const r = await app.inject({ method: "POST", url: "/attempts", payload: { guestId: "G1" } });
     expect(r.statusCode).toBe(502);
     expect(r.json()).toMatchObject({ error: "source_unavailable" });
   });
 
   it("logs every LLM call against its quiz, with tokens and latency", async () => {
-    const { app } = setup(URLS.harbor, [new FakeProvider("fake:slow", ["hang"]), new FakeProvider("fake:good", [harborLlmOutput(), fakeJudge()])]);
+    const { app } = await setup(URLS.harbor, [new FakeProvider("fake:slow", ["hang"]), new FakeProvider("fake:good", [harborLlmOutput(), fakeJudge()])]);
     const quiz = (await app.inject({ method: "POST", url: "/ops/quizzes", headers: OPS })).json() as {
       quizId: string;
       judgeError: string | null;
@@ -212,5 +212,49 @@ describe("operations endpoints", () => {
     const calls = (await app.inject({ method: "GET", url: "/ops/llm-calls", headers: OPS })).json() as { provider: string; ok: number; quiz_id: string }[];
     expect(calls.map((c) => [c.provider, c.ok])).toEqual([["fake:good", 1], ["fake:good", 1], ["fake:slow", 0]]);
     expect(calls.every((c) => c.quiz_id === quiz.quizId)).toBe(true);
+  });
+});
+
+describe("production hardening", () => {
+  it("concurrent first guests share ONE generated quiz (single-flight)", async () => {
+    const llm = new FakeProvider("fake", [harborLlmOutput(), fakeJudge(), harborLlmOutput(), fakeJudge()], 50);
+    const { app, db } = await setup(URLS.harbor, [llm]);
+    const responses = await Promise.all(
+      ["G1", "G2", "G3", "G4"].map((guestId) => app.inject({ method: "POST", url: "/attempts", payload: { guestId } })),
+    );
+    expect(responses.map((r) => r.statusCode)).toEqual([201, 201, 201, 201]);
+    expect(db.prepare("SELECT COUNT(*) AS n FROM quizzes").get()).toEqual({ n: 1 });
+    expect(db.prepare("SELECT COUNT(DISTINCT quiz_id) AS n FROM attempts").get()).toEqual({ n: 1 });
+    expect(llm.calls).toHaveLength(2); // one generation + one judge, not one pair per guest
+  });
+
+  it("keeps serving the last known rules when the URL goes down", async () => {
+    let up = true;
+    const flaky = (async (input: string | URL | Request) => (up ? fakeFetch(input) : Promise.reject(new Error("connect ECONNREFUSED")))) as typeof fetch;
+    const { app, service } = await setup(URLS.pine, [], undefined, flaky);
+    const warnings: string[] = [];
+    service.onWarning = (m) => warnings.push(m);
+
+    const first = await app.inject({ method: "POST", url: "/attempts", payload: { guestId: "G1" } });
+    expect(first.statusCode).toBe(201);
+    up = false;
+    const second = await app.inject({ method: "POST", url: "/attempts", payload: { guestId: "G2" } });
+    expect(second.statusCode).toBe(201);
+    expect((second.json() as { building: string }).building).toContain("Pine Court");
+    expect(warnings[0]).toMatch(/serving the last known version/);
+
+    const generated = await app.inject({ method: "POST", url: "/ops/quizzes", headers: OPS });
+    expect(generated.json()).toMatchObject({ sourceStale: true });
+  });
+
+  it("rate limits the routes that can spend LLM calls", async () => {
+    const { app } = await setup(URLS.pine, [], { global: 1000, startAttempt: 2, retake: 1, generate: 1 });
+    const codes = [];
+    for (const guestId of ["A", "B", "C"]) codes.push((await app.inject({ method: "POST", url: "/attempts", payload: { guestId } })).statusCode);
+    expect(codes).toEqual([201, 201, 429]);
+    const limited = await app.inject({ method: "POST", url: "/attempts", payload: { guestId: "D" } });
+    expect(limited.json()).toMatchObject({ error: "rate_limited" });
+    // Other routes are not affected by that route's limit.
+    expect((await app.inject({ method: "GET", url: "/health" })).statusCode).toBe(200);
   });
 });

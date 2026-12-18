@@ -18,7 +18,7 @@ Switching buildings is a change of `HOUSE_RULES_URL`, nothing else.
 ```bash
 npm install
 cp .env.example .env        # set HOUSE_RULES_URL, OPS_API_KEY and (optionally) LLM_API_KEY
-npm test                    # 91 tests, no network, no API key needed
+npm test                    # 94 tests, no network, no API key needed
 npm run dev                 # http://localhost:3000
 ```
 
@@ -160,6 +160,12 @@ Immutability is enforced by SQLite triggers, not only by the API: an `UPDATE` on
 
 **If the house rules change:** a new content hash creates a new source row and the next guest gets a new quiz. Old attempts keep pointing at the text they were answered against.
 
+**If the house rules URL is down:** the app serves the last version a quiz was built from and logs a warning (`sourceStale: true` on generation). It only answers 502 if the URL was never fetched successfully.
+
+**Concurrency:** the first guests of a new rules version may arrive together. Generation is single-flight per source: one LLM generation, everyone waits for it and gets the same quiz. Measured in a test: without the lock, 4 simultaneous guests created 4 different "shared" quizzes (8 LLM calls); with it, 1 quiz (2 calls). Two tabs of the same guest are handled by the database (one open attempt per guest).
+
+**Cost abuse:** routes that can trigger LLM calls are rate limited per IP: `POST /attempts` 20/min, `POST /attempts/:id/retake` 5/min, `POST /ops/quizzes` 5/min, everything else 300/min.
+
 ---
 
 ## ASSUMPTIONS
@@ -189,14 +195,15 @@ Immutability is enforced by SQLite triggers, not only by the API: an `UPDATE` on
 
 Chosen on purpose, in this order of what to build next:
 
-1. **Guest authentication.** The attempt id (UUID v4) works as a capability link sent to the guest. Production needs a signed link per booking.
+1. **Guest authentication.** There is none: anyone who knows a booking reference can start that guest's quiz or read their result through `POST /attempts`. Production needs a signed, expiring link per booking from the reservation system. This is the main reason this is not production-ready as is.
 2. **Front desk auth.** One shared `OPS_API_KEY`. Production needs real users and roles.
 3. **Multi-building.** One URL per instance. Next step: a `buildings` table mapping building id to URL.
 4. **LLM observability platform.** Every call is logged in `llm_calls`, linked to the quiz it generated, with provider, latency, tokens, success and error; every rejected candidate is stored with its reason and claimed quote; `GET /ops/quizzes/:id` shows both. There is no Langfuse/tracing UI, no prompt/response bodies stored, and no alerting. Measured on Groq's free tier: generation ≈ 3k tokens and 3 to 5 s, judge ≈ 2k tokens and 1 to 2 s, so the 8k tokens/minute limit allows about one quiz a minute; quizzes are generated once per rules version (plus retakes), not per guest, which is why that is enough.
 5. **Judge quality measurement.** The judge is one LLM checking another: it can be wrong too, and it is fail-open (if it is down, questions are served as "unverified", visible in the audit). Measuring how often it is wrong needs a labeled set of questions, not built.
 6. **A production UI.** The included page is a validation tool: no design system, no accessibility review, no i18n.
-7. **Postgres, migrations, rate limiting, metrics.** SQLite with a schema file is enough for the exercise.
-8. **Prompt evaluation set.** Tests cover validation and fallbacks with scripted LLM outputs, not the quality of real model output.
+7. **Several instances.** The single-flight lock and SQLite assume one process. Several instances need Postgres, a DB-level lock (or a unique "generation in progress" row) and `trustProxy` set so rate limits see client IPs.
+8. **Migrations and metrics.** The schema is applied with `CREATE ... IF NOT EXISTS`; a schema change needs a fresh database.
+9. **Prompt evaluation set.** Tests cover validation and fallbacks with scripted LLM outputs, not the quality of real model output.
 
 **What is PoC in what was built:** the deterministic fallback questions are correct but mechanical (fill in the blank, single answer). The LLM prompt was tuned on two documents only. Weekly review of the most-missed list is a process proposal, nothing in the app enforces it.
 

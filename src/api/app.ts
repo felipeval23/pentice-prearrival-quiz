@@ -1,3 +1,4 @@
+import rateLimit from "@fastify/rate-limit";
 import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -23,8 +24,28 @@ function safeEqual(a: string, b: string): boolean {
   return ab.length === bb.length && timingSafeEqual(ab, bb);
 }
 
-export function buildApp(service: QuizService, opts: { opsApiKey: string; logger?: boolean }): FastifyInstance {
+/**
+ * Requests per minute per IP. The strict ones guard the routes that can trigger LLM calls
+ * (a new guest may generate the first shared quiz, a retake always generates a personal quiz),
+ * so made-up booking references cannot burn the LLM quota.
+ */
+export interface RateLimits {
+  global: number;
+  startAttempt: number;
+  retake: number;
+  generate: number;
+}
+export const DEFAULT_RATE_LIMITS: RateLimits = { global: 300, startAttempt: 20, retake: 5, generate: 5 };
+
+export async function buildApp(
+  service: QuizService,
+  opts: { opsApiKey: string; logger?: boolean; rateLimits?: RateLimits },
+): Promise<FastifyInstance> {
   const app = Fastify({ logger: opts.logger ?? false, bodyLimit: 16 * 1024 });
+  const limits = opts.rateLimits ?? DEFAULT_RATE_LIMITS;
+  // Behind a proxy or load balancer, set Fastify's trustProxy so the limit applies to the client IP, not the proxy's.
+  await app.register(rateLimit, { global: true, max: limits.global, timeWindow: "1 minute" });
+  const perMinute = (max: number) => ({ config: { rateLimit: { max, timeWindow: "1 minute" } } });
 
   const requireOps = async (req: FastifyRequest) => {
     const key = req.headers["x-ops-key"];
@@ -34,6 +55,7 @@ export function buildApp(service: QuizService, opts: { opsApiKey: string; logger
   app.setErrorHandler((err, req, reply) => {
     if (err instanceof AppError) return reply.status(err.status).send({ error: err.code, message: err.message });
     const status = (err as { statusCode?: number }).statusCode;
+    if (status === 429) return reply.status(429).send({ error: "rate_limited", message: "Too many requests, try again in a minute." });
     if (status && status < 500) return reply.status(status).send({ error: "bad_request", message: (err as Error).message });
     req.log.error(err);
     return reply.status(500).send({ error: "internal", message: "Unexpected error" });
@@ -47,7 +69,7 @@ export function buildApp(service: QuizService, opts: { opsApiKey: string; logger
   app.get("/", async (_req, reply) => reply.type("text/html; charset=utf-8").header("content-security-policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'").send(readFileSync(uiPath, "utf8")));
 
   // ---------- guest flow ----------
-  app.post("/attempts", async (req, reply) => {
+  app.post("/attempts", perMinute(limits.startAttempt), async (req, reply) => {
     const body = parse(z.object({ guestId: GuestIdSchema }), req.body);
     const { created, view } = await service.startAttempt(body.guestId);
     return reply.status(created ? 201 : 200).send(view);
@@ -63,10 +85,10 @@ export function buildApp(service: QuizService, opts: { opsApiKey: string; logger
 
   app.post("/attempts/:id/submit", async (req) => service.submit(parse(IdParam, req.params).id));
 
-  app.post("/attempts/:id/retake", async (req, reply) => reply.status(201).send(await service.retake(parse(IdParam, req.params).id)));
+  app.post("/attempts/:id/retake", perMinute(limits.retake), async (req, reply) => reply.status(201).send(await service.retake(parse(IdParam, req.params).id)));
 
   // ---------- operations / front desk (x-ops-key) ----------
-  app.post("/ops/quizzes", { preHandler: requireOps }, async (req, reply) => {
+  app.post("/ops/quizzes", { preHandler: requireOps, ...perMinute(limits.generate) }, async (req, reply) => {
     const body = parse(z.object({ strategy: StrategySchema.optional() }).optional(), req.body ?? undefined);
     return reply.status(201).send(await service.createSharedQuiz(body?.strategy));
   });

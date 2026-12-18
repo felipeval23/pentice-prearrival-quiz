@@ -14,10 +14,13 @@ export class FakeProvider implements LlmProvider {
   constructor(
     readonly name: string,
     private readonly outputs: (string | Error | "hang" | ((messages: ChatMessage[]) => string))[],
+    /** Simulated network latency, so concurrent requests really overlap. */
+    private readonly delayMs = 0,
   ) {}
   async complete(messages: ChatMessage[], signal: AbortSignal): Promise<LlmCompletion> {
     this.calls.push(messages);
     const scripted = this.outputs.shift() ?? new Error("no scripted output left");
+    if (this.delayMs > 0) await new Promise((r) => setTimeout(r, this.delayMs));
     const next = typeof scripted === "function" ? scripted(messages) : scripted;
     if (next === "hang") {
       return new Promise<LlmCompletion>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));

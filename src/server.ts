@@ -2,7 +2,8 @@ import { buildApp } from "./api/app.js";
 import { buildService } from "./bootstrap.js";
 
 const { env, db, providers, service } = buildService();
-const app = buildApp(service, { opsApiKey: env.OPS_API_KEY, logger: true });
+const app = await buildApp(service, { opsApiKey: env.OPS_API_KEY, logger: true });
+service.onWarning = (message) => app.log.warn(message);
 
 if (providers.length === 0) {
   app.log.warn("No LLM provider configured (LLM_API_KEY empty): quizzes will use the deterministic generator only.");

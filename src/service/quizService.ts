@@ -43,6 +43,16 @@ export interface AttemptView {
 }
 
 export class QuizService {
+  /**
+   * Single-flight: at most one shared-quiz generation per source at a time. Concurrent first guests
+   * wait for the same promise instead of each paying for (and storing) their own "shared" quiz.
+   * In memory on purpose: SQLite means one instance. Several instances would need a DB lock (README).
+   */
+  private readonly inflight = new Map<number, Promise<string>>();
+
+  /** Operational warnings (e.g. serving last known rules). The server wires this to its logger. */
+  onWarning: (message: string) => void = () => {};
+
   constructor(
     private readonly repo: Repository,
     private readonly providers: LlmProvider[],
@@ -52,7 +62,15 @@ export class QuizService {
 
   /** Fetches the current house rules and builds a new shared quiz for them (operations action). */
   async createSharedQuiz(strategy: Strategy = this.cfg.defaultStrategy) {
-    const { sourceId, markdown, rules } = await this.loadSource();
+    const source = await this.loadSource();
+    const quizId = await this.generateShared(source, strategy);
+    return { ...this.quizReport(quizId), sourceStale: source.stale };
+  }
+
+  private async generateShared(
+    { sourceId, markdown, rules }: { sourceId: number; markdown: string; rules: ReturnType<typeof parseRules> },
+    strategy: Strategy,
+  ): Promise<string> {
     const missRates = strategy === "by-past-mistakes" ? this.missRatesBySection() : undefined;
     const quizId = randomUUID();
     const result = await generateQuiz({
@@ -60,7 +78,18 @@ export class QuizService {
       timeoutMs: this.cfg.llmTimeoutMs, judge: this.cfg.judgeEnabled, missRates, log: (r) => this.repo.logLlmCall(r, quizId),
     });
     this.repo.saveQuiz(sourceId, result, null, quizId);
-    return this.quizReport(quizId);
+    return quizId;
+  }
+
+  /** Returns the active shared quiz for this source, generating it once even under concurrent calls. */
+  private async ensureSharedQuiz(source: { sourceId: number; markdown: string; rules: ReturnType<typeof parseRules> }): Promise<string> {
+    const existing = this.repo.activeSharedQuiz(source.sourceId);
+    if (existing) return existing;
+    const pending = this.inflight.get(source.sourceId);
+    if (pending) return pending;
+    const job = this.generateShared(source, this.cfg.defaultStrategy).finally(() => this.inflight.delete(source.sourceId));
+    this.inflight.set(source.sourceId, job);
+    return job;
   }
 
   /**
@@ -73,9 +102,7 @@ export class QuizService {
     if (open) return { created: false, view: this.view(open) };
     const latest = this.repo.attemptsForGuest(guestId).at(-1);
     if (latest) return { created: false, view: this.view(latest) };
-    const { sourceId } = await this.loadSource();
-    let quizId = this.repo.activeSharedQuiz(sourceId);
-    if (!quizId) quizId = (await this.createSharedQuiz()).quizId;
+    const quizId = await this.ensureSharedQuiz(await this.loadSource());
     return this.createAttemptSafely(quizId, guestId);
   }
 
@@ -223,12 +250,21 @@ export class QuizService {
 
   // ---------- internals ----------
 
-  private async loadSource() {
-    const src = await fetchSource(this.cfg.houseRulesUrl, { timeoutMs: this.cfg.sourceTimeoutMs, maxBytes: this.cfg.sourceMaxBytes, fetchImpl: this.fetchImpl })
-      .catch((err: Error) => { throw new AppError(502, "source_unavailable", err.message); });
-    const rules = parseRules(src.content);
-    const sourceId = this.repo.upsertSource(src, rules.title);
-    return { sourceId, markdown: src.content, rules };
+  /**
+   * Current house rules. If the URL is down, falls back to the last version a quiz was built from,
+   * so guests can still start (same idea as the LLM fallback). Only fails if nothing was ever fetched.
+   */
+  private async loadSource(): Promise<{ sourceId: number; markdown: string; rules: ReturnType<typeof parseRules>; stale: boolean }> {
+    try {
+      const src = await fetchSource(this.cfg.houseRulesUrl, { timeoutMs: this.cfg.sourceTimeoutMs, maxBytes: this.cfg.sourceMaxBytes, fetchImpl: this.fetchImpl });
+      const rules = parseRules(src.content);
+      return { sourceId: this.repo.upsertSource(src, rules.title), markdown: src.content, rules, stale: false };
+    } catch (err) {
+      const known = this.repo.lastKnownSource(this.cfg.houseRulesUrl);
+      if (!known) throw new AppError(502, "source_unavailable", (err as Error).message);
+      this.onWarning(`House rules URL unavailable (${(err as Error).message}); serving the last known version (source ${known.id}).`);
+      return { sourceId: known.id, markdown: known.content, rules: parseRules(known.content), stale: true };
+    }
   }
 
   private missRatesBySection(): Record<string, number> {
