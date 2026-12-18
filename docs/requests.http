@@ -1,0 +1,58 @@
+# Full guest + front desk flow. Works with the VS Code "REST Client" extension or IntelliJ HTTP client.
+# Every request is also shown as curl in README.md.
+
+@base = http://localhost:3000
+@ops = change-me-ops-key
+
+### 1. (Operations) Generate and freeze the shared quiz for the building in HOUSE_RULES_URL
+# strategy: by-section | by-risk | by-past-mistakes
+POST {{base}}/ops/quizzes
+x-ops-key: {{ops}}
+content-type: application/json
+
+{ "strategy": "by-risk" }
+
+### 2. (Guest) Start the quiz. Calling it again (reload, second tab) resumes the same attempt.
+# @name start
+POST {{base}}/attempts
+content-type: application/json
+
+{ "guestId": "BK-1001" }
+
+@attempt = {{start.response.body.attemptId}}
+@q0 = {{start.response.body.questions[0].id}}
+
+### 3. (Guest) Answer a question. Repeatable until submit: the last answer wins.
+PUT {{base}}/attempts/{{attempt}}/answers/{{q0}}
+content-type: application/json
+
+{ "selected": [1] }
+
+### 4. (Guest) Reload: saved answers come back, correct answers are hidden
+GET {{base}}/attempts/{{attempt}}
+
+### 5. (Guest) Submit. Idempotent: a second call returns the same stored result.
+POST {{base}}/attempts/{{attempt}}/submit
+
+### 6. (Guest) Retake, only if failed and under 3 attempts. New quiz, no question already answered right.
+POST {{base}}/attempts/{{attempt}}/retake
+
+### 7. (Front desk) Results: one line per attempt, newest first
+GET {{base}}/ops/attempts
+x-ops-key: {{ops}}
+
+### 8. (Front desk) One guest's history
+GET {{base}}/ops/attempts?guestId=BK-1001
+x-ops-key: {{ops}}
+
+### 9. (Operations) Most missed questions and sections for this building
+GET {{base}}/ops/most-missed
+x-ops-key: {{ops}}
+
+### 10. (Operations) Audit a quiz: answers, source quotes, weights, rejected LLM candidates
+GET {{base}}/ops/quizzes/<quizId>
+x-ops-key: {{ops}}
+
+### 11. (Operations) Last LLM calls: provider, latency, success, error
+GET {{base}}/ops/llm-calls
+x-ops-key: {{ops}}

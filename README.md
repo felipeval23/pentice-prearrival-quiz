@@ -1,0 +1,199 @@
+# Pentice pre-arrival quiz
+
+An agent that reads a building's house rules from a Markdown URL, generates a 5 to 8 question quiz grounded in those rules, runs it for a guest, scores it, stores everything and tells the front desk which rules guests misunderstand.
+
+Node.js 20+, TypeScript, Fastify, SQLite (better-sqlite3), Zod, Vitest. Any OpenAI-compatible LLM (Groq by default, optional second provider such as OpenRouter). No LLM framework: one HTTP call is easier to time out, test and explain.
+
+The two synthetic house-rules files are published from this repo, in [`rules/`](rules/):
+
+- Harbor Lofts: `https://raw.githubusercontent.com/<owner>/<repo>/main/rules/house-rules-harbor-lofts.md`
+- Pine Court: `https://raw.githubusercontent.com/<owner>/<repo>/main/rules/house-rules-pine-court.md`
+
+Switching buildings is a change of `HOUSE_RULES_URL`, nothing else.
+
+---
+
+## HOW TO RUN
+
+```bash
+npm install
+cp .env.example .env        # set HOUSE_RULES_URL, OPS_API_KEY and (optionally) LLM_API_KEY
+npm test                    # 71 tests, no network, no API key needed
+npm run dev                 # http://localhost:3000
+```
+
+Production build: `npm run build && npm start`.
+
+Without `LLM_API_KEY` the app still works: it uses the deterministic generator (see "What happens when the LLM fails"). With a free Groq key (`https://console.groq.com`) it generates questions with `llama-3.3-70b-versatile`.
+
+Generate and print one quiz from the terminal, with its audit trail:
+
+```bash
+npm run generate -- by-risk
+```
+
+### The flow as HTTP calls
+
+All of them are in [`docs/requests.http`](docs/requests.http) (VS Code REST Client / IntelliJ). The same with curl:
+
+```bash
+B=http://localhost:3000; K=your-ops-key
+
+# Operations: build and freeze the shared quiz for the current house rules
+curl -s -X POST $B/ops/quizzes -H "x-ops-key: $K" -H 'content-type: application/json' -d '{"strategy":"by-risk"}'
+
+# Guest: start (or resume) the quiz
+curl -s -X POST $B/attempts -H 'content-type: application/json' -d '{"guestId":"BK-1001"}'
+
+# Guest: answer, reload, submit, retake
+curl -s -X PUT  $B/attempts/<attemptId>/answers/<questionId> -H 'content-type: application/json' -d '{"selected":[1]}'
+curl -s         $B/attempts/<attemptId>
+curl -s -X POST $B/attempts/<attemptId>/submit
+curl -s -X POST $B/attempts/<attemptId>/retake
+
+# Front desk and operations
+curl -s $B/ops/attempts?guestId=BK-1001 -H "x-ops-key: $K"
+curl -s $B/ops/most-missed              -H "x-ops-key: $K"
+curl -s $B/ops/quizzes/<quizId>         -H "x-ops-key: $K"
+curl -s $B/ops/llm-calls                -H "x-ops-key: $K"
+```
+
+| Method | Path | Who | What |
+|---|---|---|---|
+| POST | `/attempts` | guest | Start the quiz, or resume the open attempt (201 new, 200 resumed, 409 already submitted) |
+| GET | `/attempts/:id` | guest | Current state with saved answers. Correct answers only after submit |
+| PUT | `/attempts/:id/answers/:questionId` | guest | Save or change one answer while the attempt is open |
+| POST | `/attempts/:id/submit` | guest | Score and freeze. Idempotent |
+| POST | `/attempts/:id/retake` | guest | New attempt on a new personalized quiz (if failed, max 3 attempts) |
+| POST | `/ops/quizzes` | ops | Generate and freeze a shared quiz for the current rules |
+| GET | `/ops/quizzes/:id` | ops | Full quiz: answers, weights, source quotes, rejected LLM candidates |
+| GET | `/ops/attempts` | front desk | Results, newest first, with missed sections |
+| GET | `/ops/most-missed` | ops | Most missed questions (current shared quiz) and sections (all time) |
+| GET | `/ops/llm-calls` | ops | Last LLM calls: provider, latency, ok, error |
+
+---
+
+## How it works
+
+### The agent
+
+```
+HOUSE_RULES_URL ──fetch (5 s timeout, 200 KB cap)──► Markdown ──► sections + sentences
+        │
+        ▼
+ strategy picks target sections (deterministic: by-section | by-risk | by-past-mistakes)
+        │
+        ▼
+ LLM provider 1 ──timeout──► LLM provider 2 ──timeout──► (none left)
+        │  raw text
+        ▼
+ extract JSON ► validate EACH candidate on its own:
+   shape (4 distinct options, 1 to 3 correct) · no "all/none of the above"
+   source_quote must exist verbatim in the rules (after normalization)
+   every number / time / amount in a correct option must appear in that quote
+        │
+        ▼
+ short of questions? deterministic generator fills the gap (grounded by construction)
+        │
+        ▼
+ order by strategy (most important rules last = heaviest weight) ► freeze in the DB
+```
+
+The LLM writes questions; code decides everything else: which sections, what is "high risk", whether a question is supported, the order, the weights and the score.
+
+### Scoring (`src/scoring/score.ts`, tested in `test/scoring.test.ts`)
+
+- Single answer: 4 if the guest picked exactly the correct option, otherwise 0.
+- Multiple answer: `4 × max(0, (correct picked − wrong picked) / number of correct options)`. Wrong picks cancel right ones, otherwise selecting every option would always score 4.
+- Unanswered: 0.
+- Weights: `w_i = 1.1^i` (1.0, 1.1, 1.21, ...), frozen on each question when the quiz is stored.
+- Final: `Σ w_i·s_i / Σ w_i` on the 0 to 4 scale, also stored as a percentage.
+
+### Data model (`src/db/schema.sql`)
+
+| Table | Meaning | Mutable? |
+|---|---|---|
+| `sources` | Exact text of the house rules a quiz was built from (url + sha256) | Never |
+| `quizzes` | A frozen set of questions. `guest_id` NULL = shared quiz for a rules version; set = personalized retake | Never |
+| `questions` | Prompt, 4 options, correct indices, type, weight, section, source quote, risk | Never |
+| `attempts` | One guest taking one quiz once. Holds final score, passed, missed questions | Until submitted, then never |
+| `answers` | Guest selection per question, score set at submit | Until submitted, then never |
+| `llm_calls` | Every LLM call: provider, latency, ok, error, sizes | Append only |
+
+Immutability is enforced by SQLite triggers, not only by the API: an `UPDATE` on a question or a submitted attempt fails even from a SQL console.
+
+**What is an attempt:** one guest, one frozen quiz, one set of answers, one final score. A retake is a new attempt with `attempt_number + 1`.
+
+**What happens on reload:** answers are saved one by one as the guest goes (`PUT`), so a reload (`GET /attempts/:id` or `POST /attempts` again) returns the same questions in the same order with the saved selections. A partial unique index allows only one open attempt per guest, so two tabs or a double click cannot create two attempts. Submit is idempotent and runs in one transaction.
+
+**If the house rules change:** a new content hash creates a new source row and the next guest gets a new quiz. Old attempts keep pointing at the text they were answered against.
+
+---
+
+## ASSUMPTIONS
+
+**The five decisions the brief asks for:**
+
+1. **Unsupported question:** every LLM question must quote the rules verbatim and the quote must contain the facts of the correct answer; if not, it is dropped and logged with its reason in the quiz's `rejected` list, and the deterministic generator fills the gap, so the guest never sees it.
+2. **Passed:** weighted score of at least 75% (`PASS_THRESHOLD_PERCENT`) and no question about a high-risk rule (money, towing, end of stay) scored 0; the front desk sees one line per guest in `GET /ops/attempts` with score, passed and the sections the guest missed, so they can explain those rules at check-in.
+3. **Retake:** allowed only after failing, up to 3 attempts in total; a retake is a new attempt on a new quiz that skips every rule the guest already answered fully right, and the previous attempt stays stored exactly as submitted.
+4. **Immutable once answered:** questions, options, correct answers, order and weights are frozen when the quiz is created (before any guest sees it), answers and score are frozen at submit, and the database rejects any change.
+5. **Most missed list:** operations reviews it weekly; a rule missed by many guests means the rule is unclear (rewrite it, or say it in the welcome message and at check-in), not that guests are careless; it also feeds the `by-past-mistakes` strategy.
+
+**Other assumptions:**
+
+- `guestId` is the booking reference from the reservation system, trusted as given. There is no guest login (see NOT BUILT).
+- One shared quiz per version of the house rules, the same for every guest, so "most missed question" compares like with like. Retakes are personalized, so they count in the per-section stats, not per question.
+- The quiz is generated ahead of time by operations (`POST /ops/quizzes`). If a guest arrives first, it is generated on the fly (slower, bounded by the timeouts).
+- The guest is told whether a question has one or several correct answers (`type`), as on a normal form.
+- "High risk" is decided by code from the source sentence (money, fee, towing, end of stay, not allowed), never by the LLM.
+- The ordering puts the most important sections last because the brief's weights grow with position.
+- One building per running instance (one `HOUSE_RULES_URL`). The brief asks for a configurable URL, not multi-tenant.
+- English only, as the source documents.
+
+---
+
+## NOT BUILT
+
+Chosen on purpose, in this order of what to build next:
+
+1. **Guest authentication.** The attempt id (UUID v4) works as a capability link sent to the guest. Production needs a signed link per booking.
+2. **Front desk auth.** One shared `OPS_API_KEY`. Production needs real users and roles.
+3. **Multi-building.** One URL per instance. Next step: a `buildings` table mapping building id to URL.
+4. **LLM observability platform.** Every call is logged in `llm_calls` (provider, latency, success, error, sizes) and every rejected candidate is stored with the quiz, but there is no Langfuse/tracing UI.
+5. **Second LLM check.** Grounding is a verbatim quote plus a fact-token check. It catches invented rules and wrong numbers, but not a distractor that is accidentally also true. A second "judge" call per question would catch more, at the cost of latency and free-tier quota.
+6. **Web UI.** The flow is documented as HTTP calls.
+7. **Postgres, migrations, rate limiting, metrics.** SQLite with a schema file is enough for the exercise.
+8. **Prompt evaluation set.** Tests cover validation and fallbacks with scripted LLM outputs, not the quality of real model output.
+
+**What is PoC in what was built:** the deterministic fallback questions are correct but mechanical (fill in the blank, single answer). The LLM prompt was tuned on two documents only. Weekly review of the most-missed list is a process proposal, nothing in the app enforces it.
+
+---
+
+## AI LOG
+
+_Draft, to be completed by the author before submission._
+
+---
+
+## TIME SPENT
+
+_To be completed by the author before submission._
+
+---
+
+## Project layout
+
+```
+src/
+  api/app.ts            REST routes, input validation, error mapping
+  service/quizService   flows: start/resume, answer, submit, retake, reports
+  quiz/                 the agent: strategies, prompt, validation, deterministic fallback, generator
+  llm/                  OpenAI-compatible client, timeout wrapper, provider chain
+  source/               fetch with limits, markdown parsing and normalization
+  scoring/score.ts      pure scoring
+  db/                   schema (with immutability triggers) and repository
+rules/                  the two synthetic house-rules files (published raw)
+docs/requests.http      the HTTP flow
+test/                   scoring, parsing, validation, generator, API end to end
+```
