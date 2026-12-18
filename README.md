@@ -6,8 +6,8 @@ Node.js 20+, TypeScript, Fastify, SQLite (better-sqlite3), Zod, Vitest. Any Open
 
 The two synthetic house-rules files are published from this repo, in [`rules/`](rules/):
 
-- Harbor Lofts: `https://raw.githubusercontent.com/<owner>/<repo>/main/rules/house-rules-harbor-lofts.md`
-- Pine Court: `https://raw.githubusercontent.com/<owner>/<repo>/main/rules/house-rules-pine-court.md`
+- Harbor Lofts: `https://raw.githubusercontent.com/felipeval23/pentice-prearrival-quiz/main/rules/house-rules-harbor-lofts.md`
+- Pine Court: `https://raw.githubusercontent.com/felipeval23/pentice-prearrival-quiz/main/rules/house-rules-pine-court.md`
 
 Switching buildings is a change of `HOUSE_RULES_URL`, nothing else.
 
