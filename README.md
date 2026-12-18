@@ -18,7 +18,7 @@ Switching buildings is a change of `HOUSE_RULES_URL`, nothing else.
 ```bash
 npm install
 cp .env.example .env        # set HOUSE_RULES_URL, OPS_API_KEY and (optionally) LLM_API_KEY
-npm test                    # 77 tests, no network, no API key needed
+npm test                    # 81 tests, no network, no API key needed
 npm run dev                 # http://localhost:3000
 ```
 
@@ -114,6 +114,7 @@ The LLM writes questions; code decides everything else: which sections, what is 
 | "Damage photos are sent within 48 hours" offered as a WRONG option (it is true) | Wrong options are checked against the facts of the rules |
 | Quote stitched from two true sentences of different paragraphs, rejected | Composite quotes accepted only if every sentence is verbatim |
 | Quote said "two hours", option said "2 hours", rejected | Number words compared as digits |
+| Options wrote "10 PM", the rules say "10:00 PM": 7 valid questions rejected in one run | Times compared in one canonical format |
 | HTTP 429 on the free tier (8k tokens/minute) on the second quiz in a row | Already covered: next provider, then deterministic fallback |
 
 ### Scoring (`src/scoring/score.ts`, tested in `test/scoring.test.ts`)

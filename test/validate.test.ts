@@ -29,6 +29,16 @@ describe("validateCandidate", () => {
     expect(r).toMatchObject({ ok: false, reason: expect.stringContaining("not found") });
   });
 
+  it.each(["10 PM to 8 AM", "10:00 p.m. to 8:00 a.m.", "10pm to 8am"])("treats time format %s as the same fact (real model output)", (opt) => {
+    const r = validateCandidate(candidate("When are quiet hours?", [opt, "11 PM to 7 AM", "9 PM to 6 AM", "Midnight to 9 AM"], [0], "Quiet hours are **10:00 PM to 8:00 AM** every day."), harbor);
+    expect(r.ok).toBe(true);
+  });
+
+  it("still rejects a wrong time written in another format", () => {
+    const r = validateCandidate(candidate("When are quiet hours?", ["11 PM to 8 AM", "10 PM to 7 AM", "9 PM to 6 AM", "Midnight to 9 AM"], [0], "Quiet hours are **10:00 PM to 8:00 AM** every day."), harbor);
+    expect(r.ok).toBe(false);
+  });
+
   it("treats number words and digits as the same fact", () => {
     const r = validateCandidate(candidate("When does the door code arrive?", ["2 hours before check-in", "At check-in", "The day before", "1 hour before check-in"], [0], "Your door code arrives by SMS **two hours before check-in**."), harbor);
     expect(r.ok).toBe(true);

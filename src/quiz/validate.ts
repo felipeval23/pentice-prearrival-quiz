@@ -12,9 +12,12 @@ const FACT_TOKEN = /\$\s?\d+(?:\.\d+)?|\b\d{1,2}:\d{2}(?:\s?[ap]m\b)?|\b\d+(?:\.
 
 const NUMBER_WORDS: Record<string, string> = { one: "1", two: "2", three: "3", four: "4", five: "5", six: "6", seven: "7", eight: "8", nine: "9", ten: "10", twelve: "12" };
 
-/** "two hours" and "2 hours" must compare equal. */
+/** "two hours" = "2 hours", and "10 PM" = "10 p.m." = "10:00 PM". */
 function digits(text: string): string {
-  return text.replace(/\b(one|two|three|four|five|six|seven|eight|nine|ten|twelve)\b/g, (w) => NUMBER_WORDS[w]!);
+  return text
+    .replace(/\b(one|two|three|four|five|six|seven|eight|nine|ten|twelve)\b/g, (w) => NUMBER_WORDS[w]!)
+    .replace(/\b([ap])\.m\.?/g, "$1m")
+    .replace(/\b(\d{1,2})(?::(\d{2}))?\s?([ap]m)\b/g, (_m, h: string, min: string | undefined, ap: string) => `${h}:${min ?? "00"} ${ap}`);
 }
 
 function factTokens(text: string): string[] {
