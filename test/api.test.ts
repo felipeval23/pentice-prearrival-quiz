@@ -4,7 +4,7 @@ import { openDatabase } from "../src/db/database.js";
 import { Repository } from "../src/db/repository.js";
 import type { LlmProvider } from "../src/llm/types.js";
 import { QuizService } from "../src/service/quizService.js";
-import { FakeProvider, HARBOR, harborLlmOutput, PINE } from "./helpers.js";
+import { FakeProvider, fakeJudge, HARBOR, harborLlmOutput, PINE } from "./helpers.js";
 
 const URLS = { harbor: "https://rules.test/harbor.md", pine: "https://rules.test/pine.md" };
 const fakeFetch = (async (input: string | URL | Request) => {
@@ -193,19 +193,24 @@ describe("operations endpoints", () => {
   });
 
   it("logs every LLM call against its quiz, with tokens and latency", async () => {
-    const { app } = setup(URLS.harbor, [new FakeProvider("fake:slow", ["hang"]), new FakeProvider("fake:good", [harborLlmOutput()])]);
+    const { app } = setup(URLS.harbor, [new FakeProvider("fake:slow", ["hang"]), new FakeProvider("fake:good", [harborLlmOutput(), fakeJudge()])]);
     const quiz = (await app.inject({ method: "POST", url: "/ops/quizzes", headers: OPS })).json() as {
       quizId: string;
+      judgeError: string | null;
+      questions: { judge: string }[];
       llm: { calls: number; failedCalls: number; totalTokens: number; detail: { provider: string; ok: number; totalTokens: number | null; error: string | null }[] };
     };
-    expect(quiz.llm).toMatchObject({ calls: 2, failedCalls: 1 });
+    // generation: slow times out, good answers; judge: goes straight to the provider that answered.
+    expect(quiz.llm).toMatchObject({ calls: 3, failedCalls: 1 });
+    expect(quiz.judgeError).toBeNull();
+    expect(quiz.questions.every((q) => q.judge === "passed")).toBe(true);
     expect(quiz.llm.totalTokens).toBeGreaterThan(0);
     expect(quiz.llm.detail[0]).toMatchObject({ provider: "fake:slow", ok: 0, totalTokens: null });
     expect(quiz.llm.detail[0]!.error).toMatch(/timed out/);
     expect(quiz.llm.detail[1]).toMatchObject({ provider: "fake:good", ok: 1 });
 
     const calls = (await app.inject({ method: "GET", url: "/ops/llm-calls", headers: OPS })).json() as { provider: string; ok: number; quiz_id: string }[];
-    expect(calls.map((c) => [c.provider, c.ok])).toEqual([["fake:good", 1], ["fake:slow", 0]]);
+    expect(calls.map((c) => [c.provider, c.ok])).toEqual([["fake:good", 1], ["fake:good", 1], ["fake:slow", 0]]);
     expect(calls.every((c) => c.quiz_id === quiz.quizId)).toBe(true);
   });
 });

@@ -17,6 +17,8 @@ export interface ServiceConfig {
   questionCount: number;
   passThresholdPercent: number;
   maxAttempts: number;
+  /** Second LLM call per quiz that re-checks every option (see quiz/judge.ts). */
+  judgeEnabled?: boolean;
 }
 
 /** What the guest sees: never the correct answers or sources while the attempt is open. */
@@ -55,7 +57,7 @@ export class QuizService {
     const quizId = randomUUID();
     const result = await generateQuiz({
       markdown, rules, strategy, count: this.cfg.questionCount, providers: this.providers,
-      timeoutMs: this.cfg.llmTimeoutMs, missRates, log: (r) => this.repo.logLlmCall(r, quizId),
+      timeoutMs: this.cfg.llmTimeoutMs, judge: this.cfg.judgeEnabled, missRates, log: (r) => this.repo.logLlmCall(r, quizId),
     });
     this.repo.saveQuiz(sourceId, result, null, quizId);
     return this.quizReport(quizId);
@@ -144,7 +146,7 @@ export class QuizService {
     const quizId = randomUUID();
     const result = await generateQuiz({
       markdown, rules, strategy: "by-past-mistakes", count: this.cfg.questionCount, providers: this.providers,
-      timeoutMs: this.cfg.llmTimeoutMs, missRates: this.guestMissRates(history),
+      timeoutMs: this.cfg.llmTimeoutMs, judge: this.cfg.judgeEnabled, missRates: this.guestMissRates(history),
       exclude: {
         fingerprints: new Set(known.map((k) => k.fingerprint)),
         quotes: new Set(known.map((k) => normalize(k.sourceQuote))),
@@ -174,9 +176,10 @@ export class QuizService {
       createdAt: quiz.createdAt,
       questions: this.repo.questions(quizId).map((q) => ({
         id: q.id, position: q.position, weight: Number(q.weight.toFixed(4)), prompt: q.prompt, options: q.options,
-        correct: q.correct, type: q.type, section: q.sectionTitle, risk: q.risk, origin: q.origin, sourceQuote: q.sourceQuote,
+        correct: q.correct, type: q.type, section: q.sectionTitle, risk: q.risk, origin: q.origin, judge: q.judge, sourceQuote: q.sourceQuote,
       })),
       rejectedCandidates: quiz.rejected,
+      judgeError: quiz.judgeError,
       llm: {
         calls: calls.length,
         failedCalls: calls.filter((c) => !c.ok).length,

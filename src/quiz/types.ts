@@ -18,6 +18,11 @@ export interface QuizQuestion {
   /** Stable hash of the normalized prompt, used to avoid repeating questions on a retake. */
   fingerprint: string;
   origin: "llm" | "deterministic";
+  /**
+   * Second-opinion check (judge.ts): "passed", "unverified" (judge unavailable, question still passed
+   * every deterministic check) or "skipped" (deterministic questions: grounded by construction).
+   */
+  judge: "passed" | "unverified" | "skipped";
 }
 
 export interface RejectedCandidate {
@@ -33,4 +38,6 @@ export interface GenerationResult {
   generators: string[];
   rejected: RejectedCandidate[];
   strategy: Strategy;
+  /** Why the judge could not run, if it could not. */
+  judgeError?: string;
 }

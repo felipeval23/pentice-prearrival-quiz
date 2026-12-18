@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS quizzes (
   generators      TEXT NOT NULL,  -- JSON array, e.g. ["groq:llama-3.3-70b-versatile","deterministic"]
   prompt_version  TEXT NOT NULL,
   rejected        TEXT NOT NULL,  -- JSON array of rejected candidates with reasons (audit of the LLM)
+  judge_error     TEXT,           -- why the LLM judge could not run, if it could not
   created_at      TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_quizzes_source ON quizzes(source_id, guest_id, created_at);
@@ -42,6 +43,7 @@ CREATE TABLE IF NOT EXISTS questions (
   risk           TEXT NOT NULL CHECK (risk IN ('high','normal')),
   fingerprint    TEXT NOT NULL,
   origin         TEXT NOT NULL CHECK (origin IN ('llm','deterministic')),
+  judge          TEXT NOT NULL CHECK (judge IN ('passed','unverified','skipped')),
   UNIQUE (quiz_id, position)
 );
 

@@ -139,6 +139,7 @@ export function deterministicQuestions(args: {
       risk: riskOf(quote),
       fingerprint: fp,
       origin: "deterministic",
+      judge: "skipped",
     });
   }
   // Keep strategy order: targets were ordered least to most important.

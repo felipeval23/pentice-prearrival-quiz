@@ -18,7 +18,7 @@ Switching buildings is a change of `HOUSE_RULES_URL`, nothing else.
 ```bash
 npm install
 cp .env.example .env        # set HOUSE_RULES_URL, OPS_API_KEY and (optionally) LLM_API_KEY
-npm test                    # 82 tests, no network, no API key needed
+npm test                    # 91 tests, no network, no API key needed
 npm run dev                 # http://localhost:3000
 ```
 
@@ -106,6 +106,11 @@ HOUSE_RULES_URL ──fetch (5 s timeout, 200 KB cap)──► Markdown ──�
    at most 2 multiple-answer questions · one question per source quote
         │
         ▼
+ LLM judge (1 call, blind to the answer key): marks every option true / false / not_stated;
+   code drops a question if a keyed answer is not true or a wrong option is true;
+   judge down → questions kept as "unverified" (fail-open), 3 spare questions cover drops
+        │
+        ▼
  short of questions? deterministic generator fills the gap (grounded by construction)
         │
         ▼
@@ -125,6 +130,8 @@ The LLM writes questions; code decides everything else: which sections, what is 
 | Quote said "two hours", option said "2 hours", rejected | Number words compared as digits |
 | Options wrote "10 PM", the rules say "10:00 PM": 7 valid questions rejected in one run | Times compared in one canonical format |
 | HTTP 429 on the free tier (8k tokens/minute) on the second quiz in a row | Already covered: next provider, then deterministic fallback |
+| "Which animals are prohibited?" keyed to "Cats" only, when the rules say "cats and other animals" (so "Birds" is true too). No number, so the fact check cannot see it | LLM judge, blind to the key, per option; on that exact question the real judge answered `"Birds" is also true` |
+| The fact check rejected "One complaint ends stay" as true, because "two complaints in one stay" contains "1" | Known false positive, left as is: it errs on the safe side (drops a good question, never punishes a guest) |
 
 ### Scoring (`src/scoring/score.ts`, tested in `test/scoring.test.ts`)
 
@@ -140,7 +147,7 @@ The LLM writes questions; code decides everything else: which sections, what is 
 |---|---|---|
 | `sources` | Exact text of the house rules a quiz was built from (url + sha256) | Never |
 | `quizzes` | A frozen set of questions. `guest_id` NULL = shared quiz for a rules version; set = personalized retake | Never |
-| `questions` | Prompt, 4 options, correct indices, type, weight, section, source quote, risk | Never |
+| `questions` | Prompt, 4 options, correct indices, type, weight, section, source quote, risk, judge result | Never |
 | `attempts` | One guest taking one quiz once. Holds final score, passed, missed questions | Until submitted, then never |
 | `answers` | Guest selection per question, score set at submit | Until submitted, then never |
 | `llm_calls` | Every LLM call, linked to its quiz: provider, latency, tokens, ok, error | Append only |
@@ -159,7 +166,7 @@ Immutability is enforced by SQLite triggers, not only by the API: an `UPDATE` on
 
 **The five decisions the brief asks for:**
 
-1. **Unsupported question:** every LLM question must quote the rules verbatim, the quote must contain the facts of the correct answer and no wrong option may be a true fact; if any check fails the question is dropped and logged with its reason and claimed quote in the quiz's `rejected` list, and the deterministic generator fills the gap, so the guest never sees it.
+1. **Unsupported question:** every LLM question must quote the rules verbatim, the quote must contain the facts of the correct answer, no wrong option may be a true fact, and a second LLM call that never sees the answer key must agree with the key option by option; if any check fails the question is dropped and logged with its reason, a spare or the deterministic generator takes its place, and the guest never sees it.
 2. **Passed:** weighted score of at least 75% (`PASS_THRESHOLD_PERCENT`) and no question about a high-risk rule (money, towing, end of stay) scored 0; the front desk sees one line per guest in `GET /ops/attempts` with score, passed and the sections the guest missed, so they can explain those rules at check-in.
 3. **Retake:** allowed only after failing, up to 3 attempts in total; a retake is a new attempt on a new quiz that skips every rule the guest already answered fully right, and the previous attempt stays stored exactly as submitted.
 4. **Immutable once answered:** questions, options, correct answers, order and weights are frozen when the quiz is created (before any guest sees it), answers and score are frozen at submit, and the database rejects any change.
@@ -185,8 +192,8 @@ Chosen on purpose, in this order of what to build next:
 1. **Guest authentication.** The attempt id (UUID v4) works as a capability link sent to the guest. Production needs a signed link per booking.
 2. **Front desk auth.** One shared `OPS_API_KEY`. Production needs real users and roles.
 3. **Multi-building.** One URL per instance. Next step: a `buildings` table mapping building id to URL.
-4. **LLM observability platform.** Every call is logged in `llm_calls`, linked to the quiz it generated, with provider, latency, tokens, success and error; every rejected candidate is stored with its reason and claimed quote; `GET /ops/quizzes/:id` shows both. There is no Langfuse/tracing UI, no prompt/response bodies stored, and no alerting. Measured on Groq's free tier: one quiz ≈ 3.1k tokens and ≈ 4.5 s, so the 8k tokens/minute limit allows about 2 quizzes a minute; quizzes are generated once per rules version, not per guest, which is why that is enough.
-5. **Second LLM check.** Grounding is a verbatim quote, a fact check on correct options and a fact check on wrong options. It catches invented rules, wrong numbers and true distractors that carry a number, but not a true distractor without numbers (for example "Cats are allowed" in a building that allows them). A second "judge" call per question would catch more, at the cost of latency and free-tier quota (8k tokens per minute on Groq).
+4. **LLM observability platform.** Every call is logged in `llm_calls`, linked to the quiz it generated, with provider, latency, tokens, success and error; every rejected candidate is stored with its reason and claimed quote; `GET /ops/quizzes/:id` shows both. There is no Langfuse/tracing UI, no prompt/response bodies stored, and no alerting. Measured on Groq's free tier: generation ≈ 3k tokens and 3 to 5 s, judge ≈ 2k tokens and 1 to 2 s, so the 8k tokens/minute limit allows about one quiz a minute; quizzes are generated once per rules version (plus retakes), not per guest, which is why that is enough.
+5. **Judge quality measurement.** The judge is one LLM checking another: it can be wrong too, and it is fail-open (if it is down, questions are served as "unverified", visible in the audit). Measuring how often it is wrong needs a labeled set of questions, not built.
 6. **A production UI.** The included page is a validation tool: no design system, no accessibility review, no i18n.
 7. **Postgres, migrations, rate limiting, metrics.** SQLite with a schema file is enough for the exercise.
 8. **Prompt evaluation set.** Tests cover validation and fallbacks with scripted LLM outputs, not the quality of real model output.

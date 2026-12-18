@@ -13,11 +13,12 @@ export class FakeProvider implements LlmProvider {
   calls: ChatMessage[][] = [];
   constructor(
     readonly name: string,
-    private readonly outputs: (string | Error | "hang")[],
+    private readonly outputs: (string | Error | "hang" | ((messages: ChatMessage[]) => string))[],
   ) {}
   async complete(messages: ChatMessage[], signal: AbortSignal): Promise<LlmCompletion> {
     this.calls.push(messages);
-    const next = this.outputs.shift() ?? new Error("no scripted output left");
+    const scripted = this.outputs.shift() ?? new Error("no scripted output left");
+    const next = typeof scripted === "function" ? scripted(messages) : scripted;
     if (next === "hang") {
       return new Promise<LlmCompletion>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
     }
@@ -48,4 +49,27 @@ export function harborLlmOutput(): string {
       candidate("When does the gym open?", ["5:00 AM", "6:00 AM", "7:00 AM", "8:00 AM"], [1], "The gym on the ground floor is open **6:00 AM to 11:00 PM** with your door code."),
     ],
   });
+}
+
+/**
+ * Fake judge for harborLlmOutput(): reads the questions from the judge prompt (it never sees the key)
+ * and answers from the fixture's key, except for questions listed in `disagree`, where it says
+ * every option is true (so a wrong option is "also true").
+ */
+export function fakeJudge(disagree: string[] = []) {
+  const key = new Map<string, number[]>(
+    (JSON.parse(harborLlmOutput()).questions as { question: string; correct_indices: number[] }[]).map((q) => [q.question, q.correct_indices]),
+  );
+  return (messages: ChatMessage[]): string => {
+    const user = messages[1]!.content;
+    const blocks = user.split(/\n\n(?=id: q\d+)/).filter((b) => b.startsWith("id: q"));
+    const verdicts = blocks.map((b) => {
+      const id = /^id: (q\d+)/.exec(b)![1]!;
+      const question = /question: (.*)/.exec(b)![1]!;
+      const options = b.split("\n").filter((l) => l.trim().startsWith("option "));
+      const correct = key.get(question) ?? [];
+      return { id, options: options.map((_, i) => (disagree.includes(question) || correct.includes(i) ? "true" : "false")) };
+    });
+    return JSON.stringify({ verdicts });
+  };
 }

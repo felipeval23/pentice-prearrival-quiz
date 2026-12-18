@@ -128,6 +128,7 @@ export function validateCandidate(raw: unknown, rules: ParsedRules): ValidationO
       risk: riskOf(c.source_quote),
       fingerprint: fingerprint(prompt),
       origin: "llm",
+      judge: "unverified",
     },
   };
 }

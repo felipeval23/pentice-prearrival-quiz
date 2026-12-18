@@ -3,6 +3,7 @@ import type { LlmCallLogger, LlmProvider } from "../llm/types.js";
 import { normalize, type ParsedRules } from "../source/markdown.js";
 import { deterministicQuestions } from "./deterministic.js";
 import { extractJson, LlmEnvelopeSchema, QUIZ_JSON_SCHEMA } from "./llmSchema.js";
+import { judgeQuestions } from "./judge.js";
 import { buildGenerationPrompt } from "./prompt.js";
 import { targetSections, type SectionMissRates } from "./strategies.js";
 import type { GenerationResult, QuizQuestion, RejectedCandidate, Strategy } from "./types.js";
@@ -10,6 +11,8 @@ import { validateCandidate } from "./validate.js";
 
 export const MIN_QUESTIONS = 5;
 export const MAX_QUESTIONS = 8;
+/** Extra validated LLM questions kept so the judge can drop some without falling back to the deterministic generator. */
+export const JUDGE_SPARES = 3;
 /** Multiple-answer questions are harder and noisier to score; cap them whatever the LLM returns. */
 export const MAX_MULTIPLE = 2;
 
@@ -24,6 +27,8 @@ export interface GenerateArgs {
   /** Questions the guest already answered correctly: never ask them again. */
   exclude?: { fingerprints: Set<string>; quotes: Set<string>; prompts: string[] };
   log?: LlmCallLogger;
+  /** Run the LLM judge on LLM questions (default true). */
+  judge?: boolean;
 }
 
 /**
@@ -31,7 +36,8 @@ export interface GenerateArgs {
  *   1. a strategy picks target sections (deterministic),
  *   2. each LLM provider in the chain is asked for candidates, with a hard timeout,
  *   3. every candidate is validated and grounded on its own (bad ones are dropped, not fatal),
- *   4. if the LLMs leave the quiz short, the deterministic generator fills the gap.
+ *   4. an LLM judge, blind to the answer key, re-checks every option of the LLM questions (one call),
+ *   5. if the quiz is short, the deterministic generator fills the gap.
  * The function never throws because of the LLM; it only throws if the document itself
  * cannot produce MIN_QUESTIONS questions at all.
  */
@@ -39,6 +45,8 @@ export async function generateQuiz(args: GenerateArgs): Promise<GenerationResult
   const count = Math.min(MAX_QUESTIONS, Math.max(MIN_QUESTIONS, args.count));
   const targets = targetSections(args.rules, args.strategy, count, args.missRates);
   const exclude = args.exclude ?? { fingerprints: new Set<string>(), quotes: new Set<string>(), prompts: [] };
+  const useJudge = (args.judge ?? true) && args.providers.length > 0;
+  const llmTarget = count + (useJudge ? JUDGE_SPARES : 0);
 
   const accepted: QuizQuestion[] = [];
   const rejected: RejectedCandidate[] = [];
@@ -60,7 +68,7 @@ export async function generateQuiz(args: GenerateArgs): Promise<GenerationResult
   };
 
   for (const provider of args.providers) {
-    if (accepted.length >= count) break;
+    if (accepted.length >= llmTarget) break;
     let raw: string;
     try {
       raw = await callWithTimeout(
@@ -69,7 +77,7 @@ export async function generateQuiz(args: GenerateArgs): Promise<GenerationResult
           rules: args.rules,
           markdown: args.markdown,
           targets,
-          candidates: count + 3, // ask for spares: some will fail validation
+          candidates: llmTarget + 2, // ask for spares: some will fail validation
           avoid: exclude.prompts,
         }),
         { timeoutMs: args.timeoutMs, purpose: "generate-quiz", log: args.log, complete: { jsonSchema: QUIZ_JSON_SCHEMA } },
@@ -89,7 +97,7 @@ export async function generateQuiz(args: GenerateArgs): Promise<GenerationResult
 
     let used = false;
     for (const candidate of candidates) {
-      if (accepted.length >= count) break;
+      if (accepted.length >= llmTarget) break;
       const outcome = validateCandidate(candidate, args.rules);
       if (!outcome.ok) {
         rejected.push({ reason: outcome.reason, prompt: outcome.prompt, quote: outcome.quote });
@@ -101,6 +109,24 @@ export async function generateQuiz(args: GenerateArgs): Promise<GenerationResult
     }
     if (used) generators.push(provider.name);
   }
+
+  let judgeError: string | undefined;
+  if (useJudge && accepted.length > 0) {
+    // Start with providers that just answered; one that failed generation would likely cost another timeout.
+    const judgeProviders = [...args.providers].sort((a, b) => Number(generators.includes(b.name)) - Number(generators.includes(a.name)));
+    const verdict = await judgeQuestions({ markdown: args.markdown, questions: accepted, providers: judgeProviders, timeoutMs: args.timeoutMs, log: args.log });
+    judgeError = verdict.error;
+    const kept: QuizQuestion[] = [];
+    accepted.forEach((q, i) => {
+      const o = verdict.outcomes[i]!;
+      if (o.status === "failed") rejected.push({ reason: o.reason, prompt: q.prompt, quote: q.sourceQuote });
+      else kept.push({ ...q, judge: o.status });
+    });
+    // Prefer judge-passed questions, keep generation order otherwise, then drop the spares.
+    kept.sort((a, b) => Number(b.judge === "passed") - Number(a.judge === "passed"));
+    accepted.splice(0, accepted.length, ...kept.slice(0, count));
+  }
+  if (accepted.length > count) accepted.splice(count);
 
   if (accepted.length < count) {
     const fill = deterministicQuestions({
@@ -128,5 +154,5 @@ export async function generateQuiz(args: GenerateArgs): Promise<GenerationResult
   const rank = new Map(targets.map((t, i) => [t.id, i]));
   const ordered = [...accepted].sort((a, b) => (rank.get(a.sectionId) ?? -1) - (rank.get(b.sectionId) ?? -1));
 
-  return { questions: ordered, generators, rejected, strategy: args.strategy };
+  return { questions: ordered, generators, rejected, strategy: args.strategy, judgeError };
 }

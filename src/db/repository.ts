@@ -54,6 +54,7 @@ function toQuestion(r: any): StoredQuestion {
     risk: r.risk,
     fingerprint: r.fingerprint,
     origin: r.origin,
+    judge: r.judge,
   };
 }
 
@@ -97,18 +98,18 @@ export class Repository {
   /** quizId is chosen before generation so the LLM calls made for it can be logged against it. */
   saveQuiz(sourceId: number, result: GenerationResult, guestId: string | null, quizId: string = randomUUID()): string {
     const insertQuiz = this.db.prepare(
-      `INSERT INTO quizzes (id, source_id, guest_id, strategy, generators, prompt_version, rejected, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO quizzes (id, source_id, guest_id, strategy, generators, prompt_version, rejected, judge_error, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     const insertQ = this.db.prepare(
-      `INSERT INTO questions (id, quiz_id, position, prompt, options, correct, type, weight, section_id, section_title, source_quote, risk, fingerprint, origin)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO questions (id, quiz_id, position, prompt, options, correct, type, weight, section_id, section_title, source_quote, risk, fingerprint, origin, judge)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     this.db.transaction(() => {
-      insertQuiz.run(quizId, sourceId, guestId, result.strategy, JSON.stringify(result.generators), PROMPT_VERSION, JSON.stringify(result.rejected), now());
+      insertQuiz.run(quizId, sourceId, guestId, result.strategy, JSON.stringify(result.generators), PROMPT_VERSION, JSON.stringify(result.rejected), result.judgeError ?? null, now());
       result.questions.forEach((q, position) => {
         insertQ.run(
           randomUUID(), quizId, position, q.prompt, JSON.stringify(q.options), JSON.stringify(q.correct), q.type,
-          questionWeight(position), q.sectionId, q.sectionTitle, q.sourceQuote, q.risk, q.fingerprint, q.origin,
+          questionWeight(position), q.sectionId, q.sectionTitle, q.sourceQuote, q.risk, q.fingerprint, q.origin, q.judge,
         );
       });
     })();
@@ -134,6 +135,7 @@ export class Repository {
       generators: JSON.parse(row.generators) as string[],
       promptVersion: row.prompt_version as string,
       rejected: JSON.parse(row.rejected) as unknown[],
+      judgeError: row.judge_error as string | null,
       createdAt: row.created_at as string,
     };
   }

@@ -17,6 +17,7 @@ export function buildService(env: Env = loadEnv()) {
     questionCount: env.QUIZ_QUESTION_COUNT,
     passThresholdPercent: env.PASS_THRESHOLD_PERCENT,
     maxAttempts: 3,
+    judgeEnabled: env.QUIZ_JUDGE_ENABLED,
   });
   return { env, db, repo, providers, service };
 }

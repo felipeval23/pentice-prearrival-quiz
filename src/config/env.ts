@@ -31,6 +31,8 @@ const EnvSchema = z.object({
 
   LLM_TIMEOUT_MS: z.coerce.number().int().positive().default(30_000),
 
+  /** LLM judge: one extra call per quiz that re-checks every option without seeing the answer key. */
+  QUIZ_JUDGE_ENABLED: z.enum(["true", "false"]).default("true").transform((v) => v === "true"),
   QUIZ_DEFAULT_STRATEGY: z.enum(["by-section", "by-risk", "by-past-mistakes"]).default("by-section"),
   QUIZ_QUESTION_COUNT: z.coerce.number().int().min(5).max(8).default(6),
   PASS_THRESHOLD_PERCENT: z.coerce.number().min(0).max(100).default(75),
