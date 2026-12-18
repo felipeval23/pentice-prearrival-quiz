@@ -124,7 +124,8 @@ export function validateCandidate(raw: unknown, rules: ParsedRules): ValidationO
       type: correct.length > 1 ? "multiple" : "single",
       sectionId: section.id,
       sectionTitle: section.title,
-      sourceQuote: c.source_quote.trim(),
+      // Stored as plain text (the LLM sometimes copies the ** markers); grounding was checked on the normalized form.
+      sourceQuote: c.source_quote.replace(/\*\*|__/g, "").replace(/\s+/g, " ").trim(),
       risk: riskOf(c.source_quote),
       fingerprint: fingerprint(prompt),
       origin: "llm",

@@ -14,6 +14,7 @@ describe("validateCandidate", () => {
     expect(r.question.sectionId).toBe("deposits-and-damages");
     expect(r.question.risk).toBe("high");
     expect(r.question.type).toBe("single");
+    expect(r.question.sourceQuote).toBe("A $250 security deposit is held on your card at check-in");
   });
 
   it("accepts a multiple-answer question", () => {
