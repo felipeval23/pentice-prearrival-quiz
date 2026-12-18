@@ -211,7 +211,40 @@ Chosen on purpose, in this order of what to build next:
 
 ## AI LOG
 
-_Draft, to be completed by the author before submission._
+I built this with an AI coding assistant (Claude Code) as a pair: I made the product and scope
+decisions and reviewed the work; the assistant wrote most of the code, the tests and the docs,
+and ran them against the real model.
+
+**What I decided**
+- Scope and order: grounded generation, deterministic scoring with tests and storage first;
+  UI, observability and the judge only after the core worked.
+- Multiple-answer scoring: wrong picks cancel right ones (`4 × max(0, (right − wrong) / correct)`),
+  because the literal brief lets "select everything" score 4.
+- Passed = 75% and no zero on a high-risk rule.
+- Adding a minimal UI, token-level LLM logging, an LLM judge, and three hardening fixes
+  (single-flight generation, last-known rules when the URL is down, rate limits).
+
+**What the AI did**
+- Wrote the code and 94 tests, ran them, and tested the agent against Groq with both buildings.
+
+**What real model output changed** (each case is now a test, see "What real model output taught us")
+- The planned model had been retired; the replacement returned empty JSON until structured
+  output and low reasoning effort were set.
+- The model offered TRUE statements as wrong options, keyed "Cats" as the only prohibited animal
+  when the rules say "cats and other animals", and wrote "10 PM" where the rules say "10:00 PM".
+  This led to the fact checks, the time/number normalization and the blind LLM judge.
+
+**Where the AI was wrong and I caught it or it caught itself**
+- A concurrency test passed even without the fix (the fake LLM answered too fast to overlap);
+  verified by disabling the fix, then made the fake LLM slower. Without the lock, 4 simultaneous
+  guests created 4 different "shared" quizzes.
+- The deterministic fallback offered "15 kg" as a distractor for "48 hours" (seen in real output).
+- Returning the latest result from `POST /attempts` improved the UX but widened what a booking
+  reference exposes without guest auth; documented as the first item of NOT BUILT.
+
+**How I checked it**
+- Ran the full flow in the UI and with the HTTP calls, read the scoring, validation, generator,
+  judge and schema code, and can explain each decision above.
 
 ---
 
