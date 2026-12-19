@@ -184,7 +184,7 @@ Immutability is enforced by SQLite triggers, not only by the API: an `UPDATE` on
 4. Vehicle rules reach only guests with a vehicle, pet rules only guests with a pet, everything else everyone; a guest's known version advances only when an update is queued, so a change that did not apply yet (they add a car later) is not lost.
 5. One update after each message (unique key), an atomic send claim, ordered delivery, 3 retries with the same idempotency key then `dead` for a person; a down URL or a document that lost most of its rules notifies nobody.
 
-**Try it**: set `HOUSE_RULES_URL=file:///<absolute path>/rules/house-rules-harbor-lofts.md`, follow `docs/requests-change-1.http`, and edit the file between checks. Tests: `test/ruleDiff.test.ts`, `test/rulesUpdate.test.ts`.
+**Try it**: `npm run demo:change-1` walks through the whole flow and pauses while you edit the rules file (server running, clean database). Or by hand: set `HOUSE_RULES_URL=file:///<absolute path>/rules/house-rules-harbor-lofts.md`, follow `docs/requests-change-1.http`, and edit the file between checks. Tests: `test/ruleDiff.test.ts`, `test/rulesUpdate.test.ts`.
 
 | Endpoint (x-ops-key) | What it does |
 |---|---|

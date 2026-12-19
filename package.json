@@ -13,7 +13,8 @@
     "build": "tsc -p tsconfig.json && cp src/db/schema.sql dist/db/schema.sql",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
-    "generate": "tsx --env-file-if-exists=.env src/cli/generate.ts"
+    "generate": "tsx --env-file-if-exists=.env src/cli/generate.ts",
+    "demo:change-1": "node --env-file-if-exists=.env scripts/demo-change-1.mjs"
   },
   "dependencies": {
     "@fastify/rate-limit": "^11.3.0",
