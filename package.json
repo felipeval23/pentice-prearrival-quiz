@@ -14,7 +14,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "generate": "tsx --env-file-if-exists=.env src/cli/generate.ts",
-    "demo:change-1": "node --env-file-if-exists=.env scripts/demo-change-1.mjs"
+    "demo:change-1": "node --env-file-if-exists=.env scripts/demo-change-1.mjs",
+    "demo:server": "node scripts/demo-server.mjs"
   },
   "dependencies": {
     "@fastify/rate-limit": "^11.3.0",
