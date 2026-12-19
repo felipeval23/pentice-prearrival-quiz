@@ -1,4 +1,5 @@
-import type { Repository, StoredAttempt, StoredQuestion, MissedQuestion } from "../db/repository.js";
+import type { Repository, Reservation, StoredAttempt, StoredQuestion, MissedQuestion } from "../db/repository.js";
+import { affectsStay, diffRules, preArrivalMessage, updateMessage, type RuleChange } from "../updates/ruleDiff.js";
 import { randomUUID } from "node:crypto";
 import type { LlmProvider } from "../llm/types.js";
 import { fetchSource } from "../source/fetchSource.js";
@@ -19,6 +20,8 @@ export interface ServiceConfig {
   maxAttempts: number;
   /** Second LLM call per quiz that re-checks every option (see quiz/judge.ts). */
   judgeEnabled?: boolean;
+  /** Today's date as YYYY-MM-DD (injectable for tests). */
+  today?: () => string;
 }
 
 /** What the guest sees: never the correct answers or sources while the attempt is open. */
@@ -183,6 +186,79 @@ export class QuizService {
     });
     this.repo.saveQuiz(sourceId, result, previous.guestId, quizId);
     return (await this.createAttemptSafely(quizId, previous.guestId)).view;
+  }
+
+  // ---------- change-1: weekly rules updates ----------
+
+  /** In production this comes from the PMS (Guesty reservation webhook). */
+  upsertReservation(r: Omit<Reservation, "rulesUrl">): Reservation {
+    if (r.checkOut < r.checkIn) throw badRequest("checkOut is before checkIn");
+    const reservation = { ...r, rulesUrl: this.cfg.houseRulesUrl };
+    this.repo.upsertReservation(reservation);
+    return reservation;
+  }
+
+  /** Records the pre-arrival message with the rules version it was based on. Idempotent. */
+  async sendPreArrival(bookingRef: string) {
+    const reservation = this.repo.getReservation(bookingRef);
+    if (!reservation) throw notFound("reservation");
+    const existing = this.repo.preArrival(bookingRef);
+    if (existing) return { created: false, notification: existing };
+    const source = await this.loadSource();
+    this.repo.insertNotification({ bookingRef, kind: "pre_arrival", sourceId: source.sourceId, body: preArrivalMessage(source.rules.title, bookingRef), changes: [] });
+    return { created: true, notification: this.repo.preArrival(bookingRef)! };
+  }
+
+  /**
+   * The weekly job (a cron calls POST /ops/rules/check). For every guest of this building who already
+   * got the pre-arrival message and whose stay has not ended, diffs the rules they were told against
+   * the current ones and queues an update only if a changed rule applies to their stay.
+   */
+  async checkRulesUpdate() {
+    const source = await this.loadSource().catch((err: unknown) => {
+      if (err instanceof AppError && err.code === "source_unavailable") return null;
+      throw err;
+    });
+    if (!source || source.stale) {
+      // Never tell guests "nothing changed" (or anything) based on a copy we could not refresh.
+      return { checked: false as const, reason: "house rules URL unavailable; nobody was notified, run the check again later" };
+    }
+    const today = this.today();
+    const notified: { bookingRef: string; changes: RuleChange[] }[] = [];
+    const skipped: { bookingRef: string; reason: string }[] = [];
+    const diffs = new Map<number, RuleChange[]>(); // many guests share the same previous version
+
+    for (const r of this.repo.notifiedReservations(this.cfg.houseRulesUrl)) {
+      if (r.checkOut < today) {
+        skipped.push({ bookingRef: r.bookingRef, reason: "stay already ended" });
+        continue;
+      }
+      const known = this.repo.latestNotification(r.bookingRef)!;
+      if (known.sourceId === source.sourceId) {
+        skipped.push({ bookingRef: r.bookingRef, reason: "already has the current rules" });
+        continue;
+      }
+      if (!diffs.has(known.sourceId)) diffs.set(known.sourceId, diffRules(this.repo.sourceContent(known.sourceId), source.markdown));
+      const all = diffs.get(known.sourceId)!;
+      const relevant = all.filter((c) => affectsStay(c, r));
+      if (relevant.length === 0) {
+        // The guest's known version is NOT advanced: if a relevant rule changes later, the diff still starts from what they were told.
+        skipped.push({ bookingRef: r.bookingRef, reason: all.length === 0 ? "no rule changed (wording or formatting only)" : `${all.length} rule change(s), none affects this stay` });
+        continue;
+      }
+      if (this.repo.insertNotification({ bookingRef: r.bookingRef, kind: "rules_update", sourceId: source.sourceId, body: updateMessage(source.rules.title, relevant), changes: relevant })) {
+        notified.push({ bookingRef: r.bookingRef, changes: relevant });
+      }
+    }
+    return { checked: true as const, sourceId: source.sourceId, building: source.rules.title, notified, skipped };
+  }
+
+  notifications(bookingRef?: string) {
+    return this.repo.notifications(bookingRef);
+  }
+
+  private today(): string {
+    return this.cfg.today ? this.cfg.today() : new Date().toISOString().slice(0, 10);
   }
 
   // ---------- operations / front desk ----------

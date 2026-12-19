@@ -106,5 +106,29 @@ export async function buildApp(
 
   app.get("/ops/llm-calls", { preHandler: requireOps }, async () => service.llmCalls());
 
+  // ---------- change-1: weekly rules updates (x-ops-key) ----------
+  const DateSchema = z.iso.date();
+  const RefParam = z.object({ ref: GuestIdSchema });
+
+  // Stand-in for the Guesty reservation webhook: what decides which rules apply to the stay.
+  app.put("/ops/reservations/:ref", { preHandler: requireOps }, async (req) => {
+    const { ref } = parse(RefParam, req.params);
+    const body = parse(z.object({ checkIn: DateSchema, checkOut: DateSchema, hasVehicle: z.boolean().default(false), hasPet: z.boolean().default(false) }), req.body);
+    return service.upsertReservation({ bookingRef: ref, ...body });
+  });
+
+  app.post("/ops/reservations/:ref/pre-arrival", { preHandler: requireOps }, async (req, reply) => {
+    const r = await service.sendPreArrival(parse(RefParam, req.params).ref);
+    return reply.status(r.created ? 201 : 200).send(r.notification);
+  });
+
+  // The weekly job. Safe to run any number of times: a guest gets one update per rules version at most.
+  app.post("/ops/rules/check", { preHandler: requireOps, ...perMinute(limits.generate) }, async () => service.checkRulesUpdate());
+
+  app.get("/ops/notifications", { preHandler: requireOps }, async (req) => {
+    const q = parse(z.object({ bookingRef: GuestIdSchema.optional() }), req.query);
+    return service.notifications(q.bookingRef);
+  });
+
   return app;
 }

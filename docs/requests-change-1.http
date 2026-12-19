@@ -1,0 +1,46 @@
+# change-1: weekly rules updates. Demo with a local rules file you can edit:
+#   HOUSE_RULES_URL=file:///D:/Proyectos/Tecnica/pentice-prearrival-quiz/rules/house-rules-harbor-lofts.md
+# (any absolute path works; on macOS/Linux: file:///home/me/.../house-rules-harbor-lofts.md)
+
+@base = http://localhost:3000
+@ops = change-me-ops-key
+
+### 1. Reservations (in production: the Guesty reservation webhook). Dates are YYYY-MM-DD.
+PUT {{base}}/ops/reservations/BK-CAR
+x-ops-key: {{ops}}
+content-type: application/json
+
+{ "checkIn": "2027-01-10", "checkOut": "2027-01-14", "hasVehicle": true, "hasPet": false }
+
+###
+PUT {{base}}/ops/reservations/BK-NOCAR
+x-ops-key: {{ops}}
+content-type: application/json
+
+{ "checkIn": "2027-01-10", "checkOut": "2027-01-14", "hasVehicle": false, "hasPet": false }
+
+### 2. Send the pre-arrival message to both (records which rules version each guest was told)
+POST {{base}}/ops/reservations/BK-CAR/pre-arrival
+x-ops-key: {{ops}}
+
+###
+POST {{base}}/ops/reservations/BK-NOCAR/pre-arrival
+x-ops-key: {{ops}}
+
+### 3. Now edit the rules file: change "$18 per night" to "$22 per night" in Parking, save, then run the weekly check.
+# Expected: BK-CAR notified, BK-NOCAR skipped ("none affects this stay").
+POST {{base}}/ops/rules/check
+x-ops-key: {{ops}}
+
+### 4. Run it again: nobody is notified twice.
+POST {{base}}/ops/rules/check
+x-ops-key: {{ops}}
+
+### 5. Edit quiet hours ("10:00 PM to 8:00 AM" -> "11:00 PM to 8:00 AM"), run the check: both are notified,
+# and BK-NOCAR's message still does not mention parking.
+POST {{base}}/ops/rules/check
+x-ops-key: {{ops}}
+
+### 6. The outbox (what would be sent by SMS/e-mail)
+GET {{base}}/ops/notifications
+x-ops-key: {{ops}}

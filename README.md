@@ -20,7 +20,7 @@ Requires Node.js 22.13 or newer. There are no native modules, so `npm install` n
 ```bash
 npm install
 cp .env.example .env        # set HOUSE_RULES_URL, OPS_API_KEY and (optionally) LLM_API_KEY
-npm test                    # 100 tests, no network, no API key needed
+npm test                    # 117 tests, no network, no API key needed
 npm run dev                 # http://localhost:3000
 ```
 
@@ -170,6 +170,34 @@ Immutability is enforced by SQLite triggers, not only by the API: an `UPDATE` on
 **Concurrency:** the first guests of a new rules version may arrive together. Generation is single-flight per source: one LLM generation, everyone waits for it and gets the same quiz. Measured in a test: without the lock, 4 simultaneous guests created 4 different "shared" quizzes (8 LLM calls); with it, 1 quiz (2 calls). Two tabs of the same guest are handled by the database (one open attempt per guest).
 
 **Cost abuse:** routes that can trigger LLM calls are rate limited per IP: `POST /attempts` 20/min, `POST /attempts/:id/retake` 5/min, `POST /ops/quizzes` 5/min, everything else 300/min.
+
+---
+
+## CHANGE 1: weekly rules updates (branch `change-1`)
+
+> The building now updates its house rules every week. A guest who already got the pre-arrival message must get an update only if a rule that affects their stay changed.
+
+**Approach in 5 lines**
+1. Every message to a guest is stored in an outbox (`notifications`) with the rules version it was based on, so we always know exactly what each guest was told.
+2. A weekly job (`POST /ops/rules/check`, run by cron) fetches the rules and, for each guest who got the pre-arrival message and whose stay has not ended, diffs the version *they* were told against the current one.
+3. The diff is deterministic, sentence by sentence after normalization: formatting, re-wrapping or moving a rule is not a change; any changed word or number is. No LLM decides who gets messaged.
+4. A change affects the stay unless it is about a vehicle (guest has none) or pets (guest has none); every other rule applies to everyone. Only those changes go in the message.
+5. One update per guest and rules version (unique key), so reruns and retries never message twice; if the URL is down nobody is told anything, and a guest's known version only advances when they are actually notified, so an ignored change is never lost.
+
+**Try it**: set `HOUSE_RULES_URL=file:///<absolute path>/rules/house-rules-harbor-lofts.md`, follow `docs/requests-change-1.http`, and edit the file between checks. Tests: `test/ruleDiff.test.ts`, `test/rulesUpdate.test.ts`.
+
+| Endpoint (x-ops-key) | What it does |
+|---|---|
+| `PUT /ops/reservations/:ref` | Stay dates, `hasVehicle`, `hasPet`. Stand-in for the Guesty reservation webhook |
+| `POST /ops/reservations/:ref/pre-arrival` | Records the pre-arrival message and the rules version it used (once per booking) |
+| `POST /ops/rules/check` | The weekly job: who was notified, who was skipped and why |
+| `GET /ops/notifications[?bookingRef=]` | The outbox |
+
+**Limits I chose**
+- Topics are found with keywords (`car`, `parking`, `garage`, `dog`, `pets`...). A vehicle rule that names none of them falls back to its section title, or to "everyone". Erring toward "everyone" sends an extra message, never a missing one.
+- Arrival rules (check-in time, door code) still reach guests who already checked in. Next step: an `arrival` topic that only applies before `checkIn`.
+- Messages are queued, not sent: the SMS/e-mail sender, its retries and the delivery status belong to the system that already sends the pre-arrival message.
+- A changed rule is shown as "Now: ..." plus "No longer applies: ..." (the old sentence). Pairing them into one "changed from X to Y" line would read better.
 
 ---
 

@@ -291,4 +291,92 @@ export class Repository {
   recentLlmCalls(limit: number) {
     return this.db.prepare(`SELECT * FROM llm_calls ORDER BY id DESC LIMIT ?`).all(limit);
   }
+
+  // ---------- change-1: reservations and guest messages ----------
+
+  upsertReservation(r: Reservation): void {
+    this.db
+      .prepare(
+        `INSERT INTO reservations (booking_ref, rules_url, check_in, check_out, has_vehicle, has_pet, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (booking_ref) DO UPDATE SET rules_url = excluded.rules_url, check_in = excluded.check_in, check_out = excluded.check_out,
+           has_vehicle = excluded.has_vehicle, has_pet = excluded.has_pet, updated_at = excluded.updated_at`,
+      )
+      .run(r.bookingRef, r.rulesUrl, r.checkIn, r.checkOut, r.hasVehicle ? 1 : 0, r.hasPet ? 1 : 0, now());
+  }
+
+  getReservation(bookingRef: string): Reservation | null {
+    const row = this.db.prepare(`SELECT * FROM reservations WHERE booking_ref = ?`).get(bookingRef);
+    return row ? toReservation(row) : null;
+  }
+
+  /** Reservations of this building whose guest already got the pre-arrival message. */
+  notifiedReservations(rulesUrl: string): Reservation[] {
+    return (
+      this.db
+        .prepare(
+          `SELECT r.* FROM reservations r WHERE r.rules_url = ?
+           AND EXISTS (SELECT 1 FROM notifications n WHERE n.booking_ref = r.booking_ref AND n.kind = 'pre_arrival')
+           ORDER BY r.check_in, r.booking_ref`,
+        )
+        .all(rulesUrl) as any[]
+    ).map(toReservation);
+  }
+
+  /** The last message sent to this guest: its source_id is the rules version they know. */
+  latestNotification(bookingRef: string): StoredNotification | null {
+    const row = this.db.prepare(`SELECT * FROM notifications WHERE booking_ref = ? ORDER BY id DESC LIMIT 1`).get(bookingRef);
+    return row ? toNotification(row) : null;
+  }
+
+  preArrival(bookingRef: string): StoredNotification | null {
+    const row = this.db.prepare(`SELECT * FROM notifications WHERE booking_ref = ? AND kind = 'pre_arrival'`).get(bookingRef);
+    return row ? toNotification(row) : null;
+  }
+
+  /** Returns false when the same message (booking, kind, rules version) already exists. */
+  insertNotification(n: { bookingRef: string; kind: StoredNotification["kind"]; sourceId: number; body: string; changes: unknown[] }): boolean {
+    const res = this.db
+      .prepare(`INSERT OR IGNORE INTO notifications (booking_ref, kind, source_id, body, changes, created_at) VALUES (?, ?, ?, ?, ?, ?)`)
+      .run(n.bookingRef, n.kind, n.sourceId, n.body, JSON.stringify(n.changes), now());
+    return res.changes === 1;
+  }
+
+  notifications(bookingRef?: string): StoredNotification[] {
+    const rows = bookingRef
+      ? this.db.prepare(`SELECT * FROM notifications WHERE booking_ref = ? ORDER BY id`).all(bookingRef)
+      : this.db.prepare(`SELECT * FROM notifications ORDER BY id DESC LIMIT 200`).all();
+    return (rows as any[]).map(toNotification);
+  }
+
+  sourceContent(sourceId: number): string {
+    return (this.db.prepare(`SELECT content FROM sources WHERE id = ?`).get(sourceId) as { content: string }).content;
+  }
+}
+
+export interface Reservation {
+  bookingRef: string;
+  rulesUrl: string;
+  checkIn: string;
+  checkOut: string;
+  hasVehicle: boolean;
+  hasPet: boolean;
+}
+
+export interface StoredNotification {
+  id: number;
+  bookingRef: string;
+  kind: "pre_arrival" | "rules_update";
+  sourceId: number;
+  body: string;
+  changes: unknown[];
+  status: string;
+  createdAt: string;
+}
+
+function toReservation(r: any): Reservation {
+  return { bookingRef: r.booking_ref, rulesUrl: r.rules_url, checkIn: r.check_in, checkOut: r.check_out, hasVehicle: r.has_vehicle === 1, hasPet: r.has_pet === 1 };
+}
+
+function toNotification(r: any): StoredNotification {
+  return { id: r.id, bookingRef: r.booking_ref, kind: r.kind, sourceId: r.source_id, body: r.body, changes: JSON.parse(r.changes), status: r.status, createdAt: r.created_at };
 }

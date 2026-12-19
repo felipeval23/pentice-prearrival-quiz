@@ -92,6 +92,40 @@ CREATE TABLE IF NOT EXISTS llm_calls (
 );
 CREATE INDEX IF NOT EXISTS idx_llm_calls_quiz ON llm_calls(quiz_id);
 
+-- change-1: weekly rules updates ---------------------------------------------
+-- What the PMS (Guesty) knows about a stay that decides which rules apply to it.
+CREATE TABLE IF NOT EXISTS reservations (
+  booking_ref  TEXT PRIMARY KEY,   -- same value as attempts.guest_id
+  rules_url    TEXT NOT NULL,      -- the building's HOUSE_RULES_URL
+  check_in     TEXT NOT NULL,      -- YYYY-MM-DD
+  check_out    TEXT NOT NULL,      -- YYYY-MM-DD
+  has_vehicle  INTEGER NOT NULL CHECK (has_vehicle IN (0,1)),
+  has_pet      INTEGER NOT NULL CHECK (has_pet IN (0,1)),
+  updated_at   TEXT NOT NULL,
+  CHECK (check_out >= check_in)
+);
+
+-- Outbox of guest messages. source_id = the rules version the guest knows after this message,
+-- so the next weekly check diffs against what THIS guest was actually told.
+CREATE TABLE IF NOT EXISTS notifications (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  booking_ref  TEXT NOT NULL REFERENCES reservations(booking_ref),
+  kind         TEXT NOT NULL CHECK (kind IN ('pre_arrival','rules_update')),
+  source_id    INTEGER NOT NULL REFERENCES sources(id),
+  body         TEXT NOT NULL,
+  changes      TEXT NOT NULL,      -- JSON array of the rule changes that triggered it ([] for pre_arrival)
+  status       TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued','sent','failed')),
+  created_at   TEXT NOT NULL,
+  UNIQUE (booking_ref, kind, source_id)  -- re-running the weekly check never sends twice
+);
+CREATE UNIQUE INDEX IF NOT EXISTS one_pre_arrival_per_booking ON notifications(booking_ref) WHERE kind = 'pre_arrival';
+
+CREATE TRIGGER IF NOT EXISTS notifications_content_immutable BEFORE UPDATE OF booking_ref, kind, source_id, body, changes, created_at ON notifications
+BEGIN SELECT RAISE(ABORT, 'notifications are immutable'); END;
+
+CREATE TRIGGER IF NOT EXISTS notifications_no_delete BEFORE DELETE ON notifications
+BEGIN SELECT RAISE(ABORT, 'notifications are never deleted'); END;
+
 -- Immutability rules ---------------------------------------------------------
 CREATE TRIGGER IF NOT EXISTS sources_immutable BEFORE UPDATE ON sources
 BEGIN SELECT RAISE(ABORT, 'sources are immutable'); END;
