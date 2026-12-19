@@ -30,10 +30,17 @@ export interface StayProfile {
 const VEHICLE = /\b(park|parking|parked|car|cars|vehicles?|garage|towed|towing|trailers?|campers?)\b/i;
 const PETS = /\b(pets?|dogs?|cats?|animals?|leash)\b/i;
 
+/**
+ * Places named after parking ("behind the parking lot", "by the garage") locate a rule, they do not make it
+ * a vehicle rule: "Smoking is allowed only in the marked area behind the parking lot" applies to everyone.
+ */
+const LOCATION = /\b(behind|by|near|next to|in front of|at|across from|beside|from)\s+the\s+(outdoor\s+)?(parking\s+lot|garage|parking)\b/gi;
+
 /** The sentence decides; the section title only decides for sentences that say nothing either way. */
 export function topicOf(sentence: string, sectionTitle: string): Topic {
-  if (VEHICLE.test(sentence)) return "vehicle";
-  if (PETS.test(sentence)) return "pets";
+  const withoutPlaces = sentence.replace(LOCATION, " ");
+  if (VEHICLE.test(withoutPlaces)) return "vehicle";
+  if (PETS.test(withoutPlaces)) return "pets";
   // "Cars" or "Pets" sections, but not mixed ones like "Smoking and pets".
   if (!/\band\b/i.test(sectionTitle)) {
     if (VEHICLE.test(sectionTitle)) return "vehicle";
@@ -62,6 +69,23 @@ export function diffRules(oldMarkdown: string, newMarkdown: string): RuleChange[
   const afterKeys = new Set(after.map((r) => r.key));
   const change = (kind: RuleChange["kind"]) => (r: Rule): RuleChange => ({ kind, text: r.text, section: r.section, topic: topicOf(r.text, r.section) });
   return [...after.filter((r) => !beforeKeys.has(r.key)).map(change("added")), ...before.filter((r) => !afterKeys.has(r.key)).map(change("removed"))];
+}
+
+/**
+ * A truncated download, an error page with headings or the wrong document would look like "most rules were removed"
+ * and message every guest. Above this share of removed rules a person has to look first.
+ */
+export const MAX_REMOVED_SHARE = 0.5;
+
+export function looksSuspicious(oldMarkdown: string, changes: RuleChange[]): { suspicious: boolean; removed: number; total: number } {
+  const total = rulesOf(oldMarkdown).length;
+  const removed = changes.filter((c) => c.kind === "removed").length;
+  return { suspicious: total > 0 && removed / total > MAX_REMOVED_SHARE, removed, total };
+}
+
+/** Today's date (YYYY-MM-DD) in the building's time zone: stays start and end on local dates, not UTC ones. */
+export function localDate(now: Date, timeZone: string): string {
+  return new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
 }
 
 export function affectsStay(change: RuleChange, stay: StayProfile): boolean {

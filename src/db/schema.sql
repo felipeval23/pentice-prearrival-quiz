@@ -97,31 +97,46 @@ CREATE INDEX IF NOT EXISTS idx_llm_calls_quiz ON llm_calls(quiz_id);
 CREATE TABLE IF NOT EXISTS reservations (
   booking_ref  TEXT PRIMARY KEY,   -- same value as attempts.guest_id
   rules_url    TEXT NOT NULL,      -- the building's HOUSE_RULES_URL
-  check_in     TEXT NOT NULL,      -- YYYY-MM-DD
-  check_out    TEXT NOT NULL,      -- YYYY-MM-DD
+  check_in     TEXT NOT NULL,      -- YYYY-MM-DD, building local date
+  check_out    TEXT NOT NULL,      -- YYYY-MM-DD, building local date
   has_vehicle  INTEGER NOT NULL CHECK (has_vehicle IN (0,1)),
   has_pet      INTEGER NOT NULL CHECK (has_pet IN (0,1)),
+  cancelled    INTEGER NOT NULL DEFAULT 0 CHECK (cancelled IN (0,1)),
   updated_at   TEXT NOT NULL,
   CHECK (check_out >= check_in)
 );
 
--- Outbox of guest messages. source_id = the rules version the guest knows after this message,
+-- Outbox of guest messages. source_id = the rules version the guest knows once this message is delivered,
 -- so the next weekly check diffs against what THIS guest was actually told.
 CREATE TABLE IF NOT EXISTS notifications (
   id           INTEGER PRIMARY KEY AUTOINCREMENT,
   booking_ref  TEXT NOT NULL REFERENCES reservations(booking_ref),
   kind         TEXT NOT NULL CHECK (kind IN ('pre_arrival','rules_update')),
   source_id    INTEGER NOT NULL REFERENCES sources(id),
+  previous_id  INTEGER REFERENCES notifications(id),  -- the message this update follows (NULL for pre_arrival)
   body         TEXT NOT NULL,
   changes      TEXT NOT NULL,      -- JSON array of the rule changes that triggered it ([] for pre_arrival)
-  status       TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued','sent','failed')),
+  -- queued -> sending -> sent | failed (retried) -> dead (gave up, needs a person) ; cancelled = reservation cancelled
+  status       TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued','sending','sent','failed','dead','cancelled')),
+  attempts     INTEGER NOT NULL DEFAULT 0,
+  last_error   TEXT,
   created_at   TEXT NOT NULL,
-  UNIQUE (booking_ref, kind, source_id)  -- re-running the weekly check never sends twice
+  sent_at      TEXT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS one_pre_arrival_per_booking ON notifications(booking_ref) WHERE kind = 'pre_arrival';
+-- At most one live update after each message: concurrent or repeated weekly checks cannot queue two.
+-- Keyed on the previous message, not on the rules version, so rules that go A -> B -> A -> B still produce every update.
+CREATE UNIQUE INDEX IF NOT EXISTS one_update_after_each_message ON notifications(booking_ref, previous_id)
+  WHERE kind = 'rules_update' AND status NOT IN ('dead','cancelled');
+CREATE INDEX IF NOT EXISTS idx_notifications_status ON notifications(status, id);
 
-CREATE TRIGGER IF NOT EXISTS notifications_content_immutable BEFORE UPDATE OF booking_ref, kind, source_id, body, changes, created_at ON notifications
+CREATE TRIGGER IF NOT EXISTS notifications_content_immutable
+BEFORE UPDATE OF booking_ref, kind, source_id, previous_id, body, changes, created_at ON notifications
 BEGIN SELECT RAISE(ABORT, 'notifications are immutable'); END;
+
+CREATE TRIGGER IF NOT EXISTS notifications_sent_is_final BEFORE UPDATE OF status ON notifications
+WHEN OLD.status IN ('sent','dead','cancelled')
+BEGIN SELECT RAISE(ABORT, 'notification status is final'); END;
 
 CREATE TRIGGER IF NOT EXISTS notifications_no_delete BEFORE DELETE ON notifications
 BEGIN SELECT RAISE(ABORT, 'notifications are never deleted'); END;

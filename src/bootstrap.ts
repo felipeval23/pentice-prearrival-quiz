@@ -18,6 +18,7 @@ export function buildService(env: Env = loadEnv()) {
     passThresholdPercent: env.PASS_THRESHOLD_PERCENT,
     maxAttempts: 3,
     judgeEnabled: env.QUIZ_JUDGE_ENABLED,
+    timeZone: env.BUILDING_TIMEZONE,
   });
   return { env, db, repo, providers, service };
 }

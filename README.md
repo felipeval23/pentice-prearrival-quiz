@@ -20,7 +20,7 @@ Requires Node.js 22.13 or newer. There are no native modules, so `npm install` n
 ```bash
 npm install
 cp .env.example .env        # set HOUSE_RULES_URL, OPS_API_KEY and (optionally) LLM_API_KEY
-npm test                    # 117 tests, no network, no API key needed
+npm test                    # 138 tests, no network, no API key needed
 npm run dev                 # http://localhost:3000
 ```
 
@@ -178,26 +178,46 @@ Immutability is enforced by SQLite triggers, not only by the API: an `UPDATE` on
 > The building now updates its house rules every week. A guest who already got the pre-arrival message must get an update only if a rule that affects their stay changed.
 
 **Approach in 5 lines**
-1. Every message to a guest is stored in an outbox (`notifications`) with the rules version it was based on, so we always know exactly what each guest was told.
-2. A weekly job (`POST /ops/rules/check`, run by cron) fetches the rules and, for each guest who got the pre-arrival message and whose stay has not ended, diffs the version *they* were told against the current one.
-3. The diff is deterministic, sentence by sentence after normalization: formatting, re-wrapping or moving a rule is not a change; any changed word or number is. No LLM decides who gets messaged.
-4. A change affects the stay unless it is about a vehicle (guest has none) or pets (guest has none); every other rule applies to everyone. Only those changes go in the message.
-5. One update per guest and rules version (unique key), so reruns and retries never message twice; if the URL is down nobody is told anything, and a guest's known version only advances when they are actually notified, so an ignored change is never lost.
+1. Every guest message goes through an outbox that stores the rules version it carried, so we know exactly what each guest was told; only *delivered* pre-arrival messages count as "already got it".
+2. A weekly job (`POST /ops/rules/check`) diffs, for each active, non-cancelled stay that has not ended (building's local date), the version that guest was told against the current one.
+3. The diff is deterministic, sentence by sentence after normalization: formatting or moving a rule is not a change, any changed word or number is; no LLM decides who gets messaged.
+4. Vehicle rules reach only guests with a vehicle, pet rules only guests with a pet, everything else everyone; a guest's known version advances only when an update is queued, so a change that did not apply yet (they add a car later) is not lost.
+5. One update after each message (unique key), an atomic send claim, ordered delivery, 3 retries with the same idempotency key then `dead` for a person; a down URL or a document that lost most of its rules notifies nobody.
 
 **Try it**: set `HOUSE_RULES_URL=file:///<absolute path>/rules/house-rules-harbor-lofts.md`, follow `docs/requests-change-1.http`, and edit the file between checks. Tests: `test/ruleDiff.test.ts`, `test/rulesUpdate.test.ts`.
 
 | Endpoint (x-ops-key) | What it does |
 |---|---|
-| `PUT /ops/reservations/:ref` | Stay dates, `hasVehicle`, `hasPet`. Stand-in for the Guesty reservation webhook |
-| `POST /ops/reservations/:ref/pre-arrival` | Records the pre-arrival message and the rules version it used (once per booking) |
-| `POST /ops/rules/check` | The weekly job: who was notified, who was skipped and why |
-| `GET /ops/notifications[?bookingRef=]` | The outbox |
+| `PUT /ops/reservations/:ref` | Stay dates, `hasVehicle`, `hasPet`, `cancelled`. Stand-in for the Guesty reservation webhook |
+| `POST /ops/reservations/:ref/pre-arrival` | Queues the pre-arrival message and the rules version it used (once per booking) |
+| `POST /ops/rules/check` | The weekly job: who gets an update, who was skipped and why |
+| `POST /ops/notifications/dispatch` | Sends queued messages (a worker in production) |
+| `GET /ops/notifications[?bookingRef=]` | The outbox with delivery status, attempts and last error |
+
+**Guardrails, each with a test that fails if the guardrail is removed** (checked by breaking each one on purpose)
+
+| Risk | Guardrail |
+|---|---|
+| Same update twice (job re-run, two jobs at once) | Unique "one live update after each message" index; the whole run is one transaction |
+| Rules go A, B, A, B and the second B is swallowed | The key is the previous message, not the rules version |
+| Two clicks on "send pre-arrival" | Unique pre-arrival per booking |
+| Same SMS sent by two workers | Atomic claim (`queued -> sending`) before calling the provider |
+| Retry after a timeout that actually went through | Same idempotency key on every attempt, for the provider to drop the repeat |
+| Update arrives before the welcome, or out of order | Only delivered welcomes count; a message waits while an older one of the same guest is undelivered |
+| Provider down for good | 3 attempts, then `dead` with the error; the next weekly check diffs again from what was delivered |
+| "Smoking behind the parking lot" treated as a parking rule | Places named after parking do not make a rule a vehicle rule; the real rules of both buildings are pinned in a test |
+| Guest adds a car after a parking change | Skipped changes do not advance the guest's version |
+| Cancelled reservation | Not checked, and its queued messages are cancelled, not sent |
+| Check-out evening in Bogota is already "tomorrow" in UTC | Stay dates compared with the building's local date (`BUILDING_TIMEZONE`) |
+| Truncated download or wrong document | More than half the rules gone: nobody is notified, a person checks |
+| URL down | Nobody is notified, not even from the last known copy |
 
 **Limits I chose**
-- Topics are found with keywords (`car`, `parking`, `garage`, `dog`, `pets`...). A vehicle rule that names none of them falls back to its section title, or to "everyone". Erring toward "everyone" sends an extra message, never a missing one.
-- Arrival rules (check-in time, door code) still reach guests who already checked in. Next step: an `arrival` topic that only applies before `checkIn`.
-- Messages are queued, not sent: the SMS/e-mail sender, its retries and the delivery status belong to the system that already sends the pre-arrival message.
-- A changed rule is shown as "Now: ..." plus "No longer applies: ..." (the old sentence). Pairing them into one "changed from X to Y" line would read better.
+- Topics come from keywords (`car`, `parking`, `garage`, `dog`, `pets`...). When in doubt a rule is for everyone: an extra message, never a missing one.
+- Arrival rules (check-in time, door code) still reach guests already in the building. Next step: an `arrival` topic that applies only before `checkIn`.
+- A message stuck in `sending` (worker crashed mid-call) is not retried automatically, because without a provider that honours the idempotency key a retry could send it twice. It is visible in the outbox for a person.
+- The sender is a log line here; the real SMS or e-mail provider plugs into `MessageSender`.
+- A changed rule shows as "Now: ..." plus "No longer applies: ..."; pairing them into one line would read better.
 
 ---
 

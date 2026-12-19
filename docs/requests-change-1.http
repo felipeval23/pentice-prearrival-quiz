@@ -27,6 +27,10 @@ x-ops-key: {{ops}}
 POST {{base}}/ops/reservations/BK-NOCAR/pre-arrival
 x-ops-key: {{ops}}
 
+### 2b. Deliver them (only delivered welcomes count as "already got the pre-arrival message")
+POST {{base}}/ops/notifications/dispatch
+x-ops-key: {{ops}}
+
 ### 3. Now edit the rules file: change "$18 per night" to "$22 per night" in Parking, save, then run the weekly check.
 # Expected: BK-CAR notified, BK-NOCAR skipped ("none affects this stay").
 POST {{base}}/ops/rules/check
@@ -41,6 +45,10 @@ x-ops-key: {{ops}}
 POST {{base}}/ops/rules/check
 x-ops-key: {{ops}}
 
-### 6. The outbox (what would be sent by SMS/e-mail)
+### 6. Send the updates (they appear in the server log; a real SMS provider plugs in here)
+POST {{base}}/ops/notifications/dispatch
+x-ops-key: {{ops}}
+
+### 7. The outbox: status, attempts, last error
 GET {{base}}/ops/notifications
 x-ops-key: {{ops}}

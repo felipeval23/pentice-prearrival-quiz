@@ -37,6 +37,9 @@ const EnvSchema = z.object({
   QUIZ_QUESTION_COUNT: z.coerce.number().int().min(5).max(8).default(6),
   PASS_THRESHOLD_PERCENT: z.coerce.number().min(0).max(100).default(75),
 
+  /** change-1: the building's time zone. Stay dates are local dates, so "has the stay ended" depends on it. */
+  BUILDING_TIMEZONE: z.string().default("UTC").refine((tz) => { try { new Intl.DateTimeFormat("en", { timeZone: tz }); return true; } catch { return false; } }, "not a valid IANA time zone, e.g. America/Bogota"),
+
   /** Shared secret for front-desk / operations endpoints. PoC level auth, see README. */
   OPS_API_KEY: z.string({ error: "required, set it in .env (at least 8 characters)" }).min(8),
 });

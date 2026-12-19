@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { affectsStay, diffRules, topicOf } from "../src/updates/ruleDiff.js";
+import { affectsStay, diffRules, localDate, looksSuspicious, topicOf } from "../src/updates/ruleDiff.js";
+import { parseRules } from "../src/source/markdown.js";
 import { HARBOR, PINE } from "./helpers.js";
 
 /** Harbor Lofts with only formatting changed: no bold, "*" bullets, every line re-wrapped. */
@@ -65,5 +66,38 @@ describe("which changes affect a stay", () => {
     expect(affectsStay(change("general"), none)).toBe(true);
     expect(affectsStay(change("vehicle"), both)).toBe(true);
     expect(affectsStay(change("pets"), both)).toBe(true);
+  });
+});
+
+describe("classification of the real rules (a guest without a car or pet must not miss these)", () => {
+  const nonGeneral = (md: string) =>
+    parseRules(md).sections.filter((x) => x.title !== "Introduction").flatMap((x) => x.sentences.map((t) => [topicOf(t, x.title), t] as const)).filter(([topic]) => topic !== "general");
+
+  it("Pine Court: only the Cars and Pets rules are vehicle or pet rules; smoking and waste 'by the parking lot' are for everyone", () => {
+    const found = nonGeneral(PINE);
+    expect(found.filter(([t]) => t === "vehicle").map(([, s]) => s.slice(0, 30))).toEqual([
+      "Each unit includes one free pa", "A second car costs $12 per nig", "Do not park in a resident's nu", "There is no garage, so height ",
+    ]);
+    expect(found.filter(([t]) => t === "pets")).toHaveLength(2);
+    expect(found.some(([, s]) => /smoking|bags/i.test(s))).toBe(false);
+  });
+
+  it("Harbor Lofts: the five Parking rules and the pets rule", () => {
+    const found = nonGeneral(HARBOR);
+    expect(found.filter(([t]) => t === "vehicle")).toHaveLength(5);
+    expect(found.filter(([t]) => t === "pets").map(([, s]) => s)).toEqual(["Pets are not allowed, except registered service animals with documentation sent before arrival."]);
+  });
+});
+
+describe("guards", () => {
+  it("flags a diff where more than half of the rules disappeared", () => {
+    const truncated = HARBOR.slice(0, Math.floor(HARBOR.length * 0.35));
+    expect(looksSuspicious(HARBOR, diffRules(HARBOR, truncated)).suspicious).toBe(true);
+    expect(looksSuspicious(HARBOR, diffRules(HARBOR, HARBOR.replace("$18", "$22"))).suspicious).toBe(false);
+  });
+
+  it("computes the building's local date", () => {
+    expect(localDate(new Date("2026-12-21T02:00:00Z"), "America/Bogota")).toBe("2026-12-20");
+    expect(localDate(new Date("2026-12-21T02:00:00Z"), "UTC")).toBe("2026-12-21");
   });
 });

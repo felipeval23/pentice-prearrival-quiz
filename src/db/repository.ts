@@ -297,11 +297,11 @@ export class Repository {
   upsertReservation(r: Reservation): void {
     this.db
       .prepare(
-        `INSERT INTO reservations (booking_ref, rules_url, check_in, check_out, has_vehicle, has_pet, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO reservations (booking_ref, rules_url, check_in, check_out, has_vehicle, has_pet, cancelled, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (booking_ref) DO UPDATE SET rules_url = excluded.rules_url, check_in = excluded.check_in, check_out = excluded.check_out,
-           has_vehicle = excluded.has_vehicle, has_pet = excluded.has_pet, updated_at = excluded.updated_at`,
+           has_vehicle = excluded.has_vehicle, has_pet = excluded.has_pet, cancelled = excluded.cancelled, updated_at = excluded.updated_at`,
       )
-      .run(r.bookingRef, r.rulesUrl, r.checkIn, r.checkOut, r.hasVehicle ? 1 : 0, r.hasPet ? 1 : 0, now());
+      .run(r.bookingRef, r.rulesUrl, r.checkIn, r.checkOut, r.hasVehicle ? 1 : 0, r.hasPet ? 1 : 0, r.cancelled ? 1 : 0, now());
   }
 
   getReservation(bookingRef: string): Reservation | null {
@@ -309,22 +309,27 @@ export class Repository {
     return row ? toReservation(row) : null;
   }
 
-  /** Reservations of this building whose guest already got the pre-arrival message. */
-  notifiedReservations(rulesUrl: string): Reservation[] {
+  /** Reservations of this building whose guest actually RECEIVED the pre-arrival message (sent, not just queued). */
+  reservationsWithPreArrivalSent(rulesUrl: string): Reservation[] {
     return (
       this.db
         .prepare(
           `SELECT r.* FROM reservations r WHERE r.rules_url = ?
-           AND EXISTS (SELECT 1 FROM notifications n WHERE n.booking_ref = r.booking_ref AND n.kind = 'pre_arrival')
+           AND EXISTS (SELECT 1 FROM notifications n WHERE n.booking_ref = r.booking_ref AND n.kind = 'pre_arrival' AND n.status = 'sent')
            ORDER BY r.check_in, r.booking_ref`,
         )
         .all(rulesUrl) as any[]
     ).map(toReservation);
   }
 
-  /** The last message sent to this guest: its source_id is the rules version they know. */
-  latestNotification(bookingRef: string): StoredNotification | null {
-    const row = this.db.prepare(`SELECT * FROM notifications WHERE booking_ref = ? ORDER BY id DESC LIMIT 1`).get(bookingRef);
+  /**
+   * The message whose rules the guest knows (or will know: queued and failed ones are still on their way).
+   * Dead and cancelled messages never reached the guest, so they do not count.
+   */
+  latestLiveNotification(bookingRef: string): StoredNotification | null {
+    const row = this.db
+      .prepare(`SELECT * FROM notifications WHERE booking_ref = ? AND status NOT IN ('dead','cancelled') ORDER BY id DESC LIMIT 1`)
+      .get(bookingRef);
     return row ? toNotification(row) : null;
   }
 
@@ -333,11 +338,11 @@ export class Repository {
     return row ? toNotification(row) : null;
   }
 
-  /** Returns false when the same message (booking, kind, rules version) already exists. */
-  insertNotification(n: { bookingRef: string; kind: StoredNotification["kind"]; sourceId: number; body: string; changes: unknown[] }): boolean {
+  /** Returns false when a unique rule says this message already exists (same pre-arrival, or same update after the same message). */
+  insertNotification(n: { bookingRef: string; kind: StoredNotification["kind"]; sourceId: number; previousId: number | null; body: string; changes: unknown[] }): boolean {
     const res = this.db
-      .prepare(`INSERT OR IGNORE INTO notifications (booking_ref, kind, source_id, body, changes, created_at) VALUES (?, ?, ?, ?, ?, ?)`)
-      .run(n.bookingRef, n.kind, n.sourceId, n.body, JSON.stringify(n.changes), now());
+      .prepare(`INSERT OR IGNORE INTO notifications (booking_ref, kind, source_id, previous_id, body, changes, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+      .run(n.bookingRef, n.kind, n.sourceId, n.previousId, n.body, JSON.stringify(n.changes), now());
     return res.changes === 1;
   }
 
@@ -346,6 +351,41 @@ export class Repository {
       ? this.db.prepare(`SELECT * FROM notifications WHERE booking_ref = ? ORDER BY id`).all(bookingRef)
       : this.db.prepare(`SELECT * FROM notifications ORDER BY id DESC LIMIT 200`).all();
     return (rows as any[]).map(toNotification);
+  }
+
+  /** Messages waiting to go out, oldest first. */
+  pendingNotifications(maxAttempts: number, limit: number): StoredNotification[] {
+    return (
+      this.db
+        .prepare(`SELECT * FROM notifications WHERE status IN ('queued','failed') AND attempts < ? ORDER BY id LIMIT ?`)
+        .all(maxAttempts, limit) as any[]
+    ).map(toNotification);
+  }
+
+  /** True when an older message of the same guest has not been delivered yet (and may still be). */
+  hasEarlierUndelivered(n: StoredNotification): boolean {
+    return (
+      this.db
+        .prepare(`SELECT 1 FROM notifications WHERE booking_ref = ? AND id < ? AND status IN ('queued','sending','failed') LIMIT 1`)
+        .get(n.bookingRef, n.id) !== undefined
+    );
+  }
+
+  /** Atomic claim: only one dispatcher can move a message to "sending". */
+  claimForSending(id: number): boolean {
+    return this.db.prepare(`UPDATE notifications SET status = 'sending', attempts = attempts + 1 WHERE id = ? AND status IN ('queued','failed')`).run(id).changes === 1;
+  }
+
+  markSent(id: number): void {
+    this.db.prepare(`UPDATE notifications SET status = 'sent', sent_at = ?, last_error = NULL WHERE id = ? AND status = 'sending'`).run(now(), id);
+  }
+
+  markFailed(id: number, error: string, giveUp: boolean): void {
+    this.db.prepare(`UPDATE notifications SET status = ?, last_error = ? WHERE id = ? AND status = 'sending'`).run(giveUp ? "dead" : "failed", error.slice(0, 500), id);
+  }
+
+  markCancelled(id: number): void {
+    this.db.prepare(`UPDATE notifications SET status = 'cancelled' WHERE id = ? AND status IN ('queued','failed')`).run(id);
   }
 
   sourceContent(sourceId: number): string {
@@ -360,6 +400,7 @@ export interface Reservation {
   checkOut: string;
   hasVehicle: boolean;
   hasPet: boolean;
+  cancelled: boolean;
 }
 
 export interface StoredNotification {
@@ -367,16 +408,26 @@ export interface StoredNotification {
   bookingRef: string;
   kind: "pre_arrival" | "rules_update";
   sourceId: number;
+  previousId: number | null;
   body: string;
   changes: unknown[];
-  status: string;
+  status: "queued" | "sending" | "sent" | "failed" | "dead" | "cancelled";
+  attempts: number;
+  lastError: string | null;
   createdAt: string;
+  sentAt: string | null;
 }
 
 function toReservation(r: any): Reservation {
-  return { bookingRef: r.booking_ref, rulesUrl: r.rules_url, checkIn: r.check_in, checkOut: r.check_out, hasVehicle: r.has_vehicle === 1, hasPet: r.has_pet === 1 };
+  return {
+    bookingRef: r.booking_ref, rulesUrl: r.rules_url, checkIn: r.check_in, checkOut: r.check_out,
+    hasVehicle: r.has_vehicle === 1, hasPet: r.has_pet === 1, cancelled: r.cancelled === 1,
+  };
 }
 
 function toNotification(r: any): StoredNotification {
-  return { id: r.id, bookingRef: r.booking_ref, kind: r.kind, sourceId: r.source_id, body: r.body, changes: JSON.parse(r.changes), status: r.status, createdAt: r.created_at };
+  return {
+    id: r.id, bookingRef: r.booking_ref, kind: r.kind, sourceId: r.source_id, previousId: r.previous_id ?? null, body: r.body,
+    changes: JSON.parse(r.changes), status: r.status, attempts: r.attempts, lastError: r.last_error ?? null, createdAt: r.created_at, sentAt: r.sent_at ?? null,
+  };
 }

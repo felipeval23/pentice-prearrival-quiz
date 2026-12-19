@@ -1,5 +1,7 @@
 import type { Repository, Reservation, StoredAttempt, StoredQuestion, MissedQuestion } from "../db/repository.js";
-import { affectsStay, diffRules, preArrivalMessage, updateMessage, type RuleChange } from "../updates/ruleDiff.js";
+import { affectsStay, diffRules, localDate, looksSuspicious, preArrivalMessage, updateMessage, type RuleChange } from "../updates/ruleDiff.js";
+import { LogSender, type MessageSender } from "../updates/sender.js";
+import { transaction } from "../db/database.js";
 import { randomUUID } from "node:crypto";
 import type { LlmProvider } from "../llm/types.js";
 import { fetchSource } from "../source/fetchSource.js";
@@ -20,8 +22,12 @@ export interface ServiceConfig {
   maxAttempts: number;
   /** Second LLM call per quiz that re-checks every option (see quiz/judge.ts). */
   judgeEnabled?: boolean;
-  /** Today's date as YYYY-MM-DD (injectable for tests). */
-  today?: () => string;
+  /** change-1: the building's IANA time zone; stay dates are local dates. Default UTC. */
+  timeZone?: string;
+  /** change-1: delivers guest messages (default: written to the log). */
+  sender?: MessageSender;
+  /** Clock, injectable for tests. */
+  now?: () => Date;
 }
 
 /** What the guest sees: never the correct answers or sources while the attempt is open. */
@@ -190,6 +196,9 @@ export class QuizService {
 
   // ---------- change-1: weekly rules updates ----------
 
+  /** Delivery attempts before a message is marked dead and left to a person. */
+  static readonly MAX_SEND_ATTEMPTS = 3;
+
   /** In production this comes from the PMS (Guesty reservation webhook). */
   upsertReservation(r: Omit<Reservation, "rulesUrl">): Reservation {
     if (r.checkOut < r.checkIn) throw badRequest("checkOut is before checkIn");
@@ -198,21 +207,25 @@ export class QuizService {
     return reservation;
   }
 
-  /** Records the pre-arrival message with the rules version it was based on. Idempotent. */
+  /** Queues the pre-arrival message with the rules version it is based on. Idempotent, even under concurrent calls. */
   async sendPreArrival(bookingRef: string) {
     const reservation = this.repo.getReservation(bookingRef);
     if (!reservation) throw notFound("reservation");
+    if (reservation.cancelled) throw conflict("reservation_cancelled", "reservation is cancelled");
     const existing = this.repo.preArrival(bookingRef);
     if (existing) return { created: false, notification: existing };
     const source = await this.loadSource();
-    this.repo.insertNotification({ bookingRef, kind: "pre_arrival", sourceId: source.sourceId, body: preArrivalMessage(source.rules.title, bookingRef), changes: [] });
-    return { created: true, notification: this.repo.preArrival(bookingRef)! };
+    const created = this.repo.insertNotification({
+      bookingRef, kind: "pre_arrival", sourceId: source.sourceId, previousId: null, body: preArrivalMessage(source.rules.title, bookingRef), changes: [],
+    });
+    return { created, notification: this.repo.preArrival(bookingRef)! };
   }
 
   /**
-   * The weekly job (a cron calls POST /ops/rules/check). For every guest of this building who already
-   * got the pre-arrival message and whose stay has not ended, diffs the rules they were told against
-   * the current ones and queues an update only if a changed rule applies to their stay.
+   * The weekly job (a cron calls POST /ops/rules/check). For every guest of this building who RECEIVED the
+   * pre-arrival message, whose reservation is active and whose stay has not ended, diffs the rules they were
+   * told against the current ones and queues an update only if a changed rule applies to their stay.
+   * Decides everything first, then writes everything in one transaction: a run notifies all or nobody.
    */
   async checkRulesUpdate() {
     const source = await this.loadSource().catch((err: unknown) => {
@@ -224,41 +237,94 @@ export class QuizService {
       return { checked: false as const, reason: "house rules URL unavailable; nobody was notified, run the check again later" };
     }
     const today = this.today();
-    const notified: { bookingRef: string; changes: RuleChange[] }[] = [];
+    const toQueue: { bookingRef: string; previousId: number; changes: RuleChange[] }[] = [];
     const skipped: { bookingRef: string; reason: string }[] = [];
     const diffs = new Map<number, RuleChange[]>(); // many guests share the same previous version
 
-    for (const r of this.repo.notifiedReservations(this.cfg.houseRulesUrl)) {
-      if (r.checkOut < today) {
-        skipped.push({ bookingRef: r.bookingRef, reason: "stay already ended" });
-        continue;
+    for (const r of this.repo.reservationsWithPreArrivalSent(this.cfg.houseRulesUrl)) {
+      const skip = (reason: string) => skipped.push({ bookingRef: r.bookingRef, reason });
+      if (r.cancelled) { skip("reservation cancelled"); continue; }
+      if (r.checkOut < today) { skip("stay already ended"); continue; }
+      const known = this.repo.latestLiveNotification(r.bookingRef)!;
+      if (known.sourceId === source.sourceId) { skip("already has the current rules"); continue; }
+
+      let all = diffs.get(known.sourceId);
+      if (!all) {
+        const before = this.repo.sourceContent(known.sourceId);
+        all = diffRules(before, source.markdown);
+        const check = looksSuspicious(before, all);
+        if (check.suspicious) {
+          return {
+            checked: false as const,
+            reason: `${check.removed} of ${check.total} rules disappeared compared with what guests were told. That looks like a broken or wrong document, so nobody was notified: check ${this.cfg.houseRulesUrl} and run the check again.`,
+          };
+        }
+        diffs.set(known.sourceId, all);
       }
-      const known = this.repo.latestNotification(r.bookingRef)!;
-      if (known.sourceId === source.sourceId) {
-        skipped.push({ bookingRef: r.bookingRef, reason: "already has the current rules" });
-        continue;
-      }
-      if (!diffs.has(known.sourceId)) diffs.set(known.sourceId, diffRules(this.repo.sourceContent(known.sourceId), source.markdown));
-      const all = diffs.get(known.sourceId)!;
       const relevant = all.filter((c) => affectsStay(c, r));
       if (relevant.length === 0) {
-        // The guest's known version is NOT advanced: if a relevant rule changes later, the diff still starts from what they were told.
-        skipped.push({ bookingRef: r.bookingRef, reason: all.length === 0 ? "no rule changed (wording or formatting only)" : `${all.length} rule change(s), none affects this stay` });
+        // The guest's known version is NOT advanced: if their stay changes (a car is added) or a relevant rule
+        // changes later, the next diff still starts from what they were actually told.
+        skip(all.length === 0 ? "no rule changed (wording or formatting only)" : `${all.length} rule change(s), none affects this stay`);
         continue;
       }
-      if (this.repo.insertNotification({ bookingRef: r.bookingRef, kind: "rules_update", sourceId: source.sourceId, body: updateMessage(source.rules.title, relevant), changes: relevant })) {
-        notified.push({ bookingRef: r.bookingRef, changes: relevant });
+      toQueue.push({ bookingRef: r.bookingRef, previousId: known.id, changes: relevant });
+    }
+
+    const notified = transaction(this.repo.db, () =>
+      toQueue.filter((q) =>
+        // The unique index (one live update after each message) makes concurrent or repeated runs harmless.
+        this.repo.insertNotification({
+          bookingRef: q.bookingRef, kind: "rules_update", sourceId: source.sourceId, previousId: q.previousId,
+          body: updateMessage(source.rules.title, q.changes), changes: q.changes,
+        }),
+      ),
+    );
+    for (const q of toQueue) if (!notified.includes(q)) skipped.push({ bookingRef: q.bookingRef, reason: "update already queued by another run" });
+    return { checked: true as const, sourceId: source.sourceId, building: source.rules.title, notified, skipped };
+  }
+
+  /**
+   * Sends queued messages in order, one guest message at a time. Safe to run concurrently (atomic claim) and
+   * repeatedly (failed messages are retried up to MAX_SEND_ATTEMPTS, then marked dead for a person to look at).
+   */
+  async dispatchNotifications(limit = 100) {
+    const sender = this.cfg.sender ?? (this.defaultSender ??= new LogSender());
+    const result = { sent: [] as number[], failed: [] as number[], dead: [] as number[], waiting: [] as number[], cancelled: [] as number[] };
+    for (const n of this.repo.pendingNotifications(QuizService.MAX_SEND_ATTEMPTS, limit)) {
+      const reservation = this.repo.getReservation(n.bookingRef);
+      if (reservation?.cancelled) {
+        this.repo.markCancelled(n.id);
+        result.cancelled.push(n.id);
+        continue;
+      }
+      // Keep each guest's messages in order: an update never arrives before the welcome or the previous update.
+      if (this.repo.hasEarlierUndelivered(n)) {
+        result.waiting.push(n.id);
+        continue;
+      }
+      if (!this.repo.claimForSending(n.id)) continue; // another dispatcher took it
+      try {
+        await sender.send({ idempotencyKey: `notification-${n.id}`, bookingRef: n.bookingRef, body: n.body }, AbortSignal.timeout(this.cfg.sourceTimeoutMs));
+        this.repo.markSent(n.id);
+        result.sent.push(n.id);
+      } catch (err) {
+        const giveUp = n.attempts + 1 >= QuizService.MAX_SEND_ATTEMPTS;
+        this.repo.markFailed(n.id, (err as Error).message, giveUp);
+        (giveUp ? result.dead : result.failed).push(n.id);
       }
     }
-    return { checked: true as const, sourceId: source.sourceId, building: source.rules.title, notified, skipped };
+    return result;
   }
 
   notifications(bookingRef?: string) {
     return this.repo.notifications(bookingRef);
   }
 
+  private defaultSender?: MessageSender;
+
   private today(): string {
-    return this.cfg.today ? this.cfg.today() : new Date().toISOString().slice(0, 10);
+    return localDate(this.cfg.now ? this.cfg.now() : new Date(), this.cfg.timeZone ?? "UTC");
   }
 
   // ---------- operations / front desk ----------

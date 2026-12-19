@@ -113,7 +113,7 @@ export async function buildApp(
   // Stand-in for the Guesty reservation webhook: what decides which rules apply to the stay.
   app.put("/ops/reservations/:ref", { preHandler: requireOps }, async (req) => {
     const { ref } = parse(RefParam, req.params);
-    const body = parse(z.object({ checkIn: DateSchema, checkOut: DateSchema, hasVehicle: z.boolean().default(false), hasPet: z.boolean().default(false) }), req.body);
+    const body = parse(z.object({ checkIn: DateSchema, checkOut: DateSchema, hasVehicle: z.boolean().default(false), hasPet: z.boolean().default(false), cancelled: z.boolean().default(false) }), req.body);
     return service.upsertReservation({ bookingRef: ref, ...body });
   });
 
@@ -124,6 +124,9 @@ export async function buildApp(
 
   // The weekly job. Safe to run any number of times: a guest gets one update per rules version at most.
   app.post("/ops/rules/check", { preHandler: requireOps, ...perMinute(limits.generate) }, async () => service.checkRulesUpdate());
+
+  // Sends queued messages (a worker or cron in production). Safe to run concurrently and repeatedly.
+  app.post("/ops/notifications/dispatch", { preHandler: requireOps }, async () => service.dispatchNotifications());
 
   app.get("/ops/notifications", { preHandler: requireOps }, async (req) => {
     const q = parse(z.object({ bookingRef: GuestIdSchema.optional() }), req.query);
