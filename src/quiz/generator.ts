@@ -56,14 +56,24 @@ export async function generateQuiz(args: GenerateArgs): Promise<GenerationResult
 
   const usedQuotes = new Set<string>();
   const usedSentences = new Set<string>();
+  // The rule sentences of the document. A quote is mapped to the sentences it overlaps, so a fragment
+  // ("Late check-out costs $40 per hour") and the whole sentence count as the same rule.
+  const bare = (x: string) => normalize(x).replace(/[.!?;:,\s]+$/, "");
+  const ruleSentences = args.rules.sections.flatMap((s) => s.sentences.map(bare)).filter((x) => x.length > 0);
+  const rulesOf = (quote: string): string[] => {
+    const parts = splitSentences(quote).map(bare).filter((x) => x.length > 0);
+    const hits = ruleSentences.filter((r) => parts.some((p) => r.includes(p) || p.includes(r)));
+    return hits.length > 0 ? hits : parts;
+  };
   /** Returns null when accepted, or the reason it was skipped. */
   const accept = (q: QuizQuestion): string | null => {
     const quote = normalize(q.sourceQuote);
     if (seen.has(q.fingerprint)) return "duplicate question";
     if (exclude.fingerprints.has(q.fingerprint) || exclude.quotes.has(quote)) return "guest already answered this rule correctly";
     if (usedQuotes.has(quote)) return "same source quote as another question";
-    // Overlapping quotes test the same rule twice (seen: one quote, then a two-sentence quote containing it).
-    const sentences = splitSentences(q.sourceQuote).map(normalize);
+    // Overlapping quotes test the same rule twice (seen: a two-sentence quote containing another quote, and a
+    // fragment of a sentence another question quoted whole).
+    const sentences = rulesOf(q.sourceQuote);
     if (sentences.some((x) => usedSentences.has(x))) return "same rule as another question (overlapping quote)";
     if (q.type === "multiple" && accepted.filter((a) => a.type === "multiple").length >= MAX_MULTIPLE) return `more than ${MAX_MULTIPLE} multiple-answer questions`;
     seen.add(q.fingerprint);
