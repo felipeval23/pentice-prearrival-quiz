@@ -128,6 +128,18 @@ describe("generateQuiz (the agent)", () => {
     expect(r.questions.filter((q) => q.type === "multiple")).toHaveLength(1);
   });
 
+  it("does not ask the same rule twice when one quote is a fragment of the other's sentence", async () => {
+    // Real run: Q2 quoted the whole late check-out sentence, Q3 quoted only its first half.
+    const out = JSON.parse(harborLlmOutput());
+    out.questions.unshift(
+      { section: "x", question: "What is the latest time you can request a late check-out?", options: ["8:00 PM the night before", "6:00 PM on the day of departure", "Midnight on the day of departure", "9:00 PM the night before"], correct_indices: [0], source_quote: "Late check-out costs $40 per hour and must be requested before 8:00 PM the night before." },
+      { section: "x", question: "How much does each hour of late check-out cost?", options: ["$40", "$25", "$30", "$50"], correct_indices: [0], source_quote: "Late check-out costs $40 per hour" },
+    );
+    const r = await generateQuiz({ ...base, providers: [new FakeProvider("fake", [JSON.stringify(out)])], judge: false });
+    expect(r.questions.filter((q) => q.sourceQuote.toLowerCase().includes("late check-out"))).toHaveLength(1);
+    expect(r.rejected.map((x) => x.reason)).toContain("same rule as another question (overlapping quote)");
+  });
+
   it("does not ask the same rule twice through overlapping quotes", async () => {
     // Real run: Q3 quoted "Glass and cardboard go to the blue bins...", Q4 quoted the sentence before plus that same one.
     const glass = "Glass and cardboard go to the blue bins on level B1, never in the chute.";

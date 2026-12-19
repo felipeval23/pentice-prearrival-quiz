@@ -20,7 +20,7 @@ Requires Node.js 22.13 or newer. There are no native modules, so `npm install` n
 ```bash
 npm install
 cp .env.example .env        # set HOUSE_RULES_URL, OPS_API_KEY and (optionally) LLM_API_KEY
-npm test                    # 100 tests, no network, no API key needed
+npm test                    # 101 tests, no network, no API key needed
 npm run dev                 # http://localhost:3000
 ```
 
